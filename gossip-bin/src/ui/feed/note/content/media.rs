@@ -263,29 +263,19 @@ fn try_render_video(
                     },
                 );
 
-                // show the player
-                if !show_full_width {
-                    player.stop();
-                }
                 let response = player.ui(ui, [size.x, size.y]);
 
-                // stop the player when it scrolls out of view
-                if !ui.is_rect_visible(response.rect) {
-                    player.stop();
+                // A preview click can expand the video, but clicks on the expanded
+                // video belong to the player's play/pause control, not to resizing.
+                if !show_full_width && response.clicked() {
+                    app.media_full_width_list.insert(url.clone());
                 }
-
                 add_media_menu(app, ui, url.clone(), &response, false);
 
-                // TODO fix click action
-                let new_rect = response.rect.shrink(size.x / 2.0);
-
-                // full-width toggle
-                if response.with_new_rect(new_rect).clicked() {
-                    if app.media_full_width_list.contains(&url) {
-                        app.media_full_width_list.remove(&url);
-                    } else {
-                        app.media_full_width_list.insert(url.clone());
-                    }
+                if !ui.is_rect_visible(response.rect)
+                    || (show_full_width && !app.media_full_width_list.contains(&url))
+                {
+                    player.stop();
                 }
             }
 
@@ -434,6 +424,25 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                         let _ = GLOBALS
                             .to_overlord
                             .send(ToOverlordMessage::LoadImageToCopy(url));
+                    }
+                } else {
+                    ui.add_space(SPACE);
+                    let expanded = app.media_full_width_list.contains(&url);
+                    let (icon, label) = if expanded {
+                        ("−", "Collapse video")
+                    } else {
+                        ("+", "Expand video")
+                    };
+                    if ui
+                        .add_sized(BTN_SIZE, egui::Button::new(RichText::new(icon).size(TXT_SIZE)))
+                        .on_hover_text(label)
+                        .clicked()
+                    {
+                        if expanded {
+                            app.media_full_width_list.remove(&url);
+                        } else {
+                            app.media_full_width_list.insert(url);
+                        }
                     }
                 }
             });
