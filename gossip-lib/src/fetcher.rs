@@ -735,10 +735,7 @@ impl Fetcher {
 
     async fn acquire_host(&self, host: &str) -> Arc<Semaphore> {
         // Wait for the host to be available if it is in the penalty box
-        loop {
-            let Some(time) = self.penalty_box.get(host).map(|r| *r.value()) else {
-                break;
-            };
+        while let Some(time) = self.penalty_box.get(host).map(|r| *r.value()) {
             let now = Unixtime::now();
             if time < now {
                 // Remove from penalty box
