@@ -46,6 +46,8 @@ mod search;
 mod seen;
 mod settings;
 mod theme;
+#[cfg(feature = "video-ffmpeg")]
+mod video_playback;
 mod widgets;
 mod wizard;
 mod you;
@@ -54,8 +56,6 @@ use crate::about::About;
 use crate::ui::seen::Seen;
 pub use crate::ui::theme::{Theme, ThemeVariant};
 use crate::unsaved_settings::UnsavedSettings;
-#[cfg(feature = "video-ffmpeg")]
-use core::cell::RefCell;
 use eframe::egui;
 use eframe::egui::vec2;
 use eframe::egui::FontId;
@@ -434,7 +434,10 @@ struct GossipUi {
     #[cfg(feature = "video-ffmpeg")]
     audio_device: Option<AudioDevice>,
     #[cfg(feature = "video-ffmpeg")]
-    video_players: HashMap<Url, Rc<RefCell<egui_video::Player>>>,
+    video_players: video_playback::VideoPlayers<Url, Player>,
+    // Intrinsic dimensions can outlive the player for offscreen layout without decoding.
+    #[cfg(feature = "video-ffmpeg")]
+    video_sizes: HashMap<Url, Vec2>,
     #[cfg(feature = "video-ffmpeg")]
     glow_video_renderer: Option<GlowVideoRenderer>,
     // dismissed libsdl2 warning
@@ -764,7 +767,9 @@ impl GossipUi {
             #[cfg(feature = "video-ffmpeg")]
             audio_device,
             #[cfg(feature = "video-ffmpeg")]
-            video_players: HashMap::new(),
+            video_players: video_playback::VideoPlayers::default(),
+            #[cfg(feature = "video-ffmpeg")]
+            video_sizes: HashMap::new(),
             #[cfg(feature = "video-ffmpeg")]
             glow_video_renderer,
             #[cfg(feature = "video-ffmpeg")]
@@ -915,7 +920,7 @@ impl GossipUi {
                 // Within the wizard we don't need to do history or
                 // special handling. But we do need to fall through
                 // to clearing passwords.
-                self.page = page;
+                self.change_view(ctx, page);
             } else {
                 tracing::trace!("PUSHING HISTORY: {:?}", &self.page);
                 self.history.push(self.page.clone());
@@ -948,7 +953,18 @@ impl GossipUi {
         }
     }
 
+    fn change_view(&mut self, ctx: &Context, page: Page) {
+        if self.page != page {
+            #[cfg(feature = "video-ffmpeg")]
+            self.video_players.leave_view();
+            self.page = page;
+            // Render destination videos on a fresh pass, not in the old view's render stack.
+            ctx.request_repaint();
+        }
+    }
+
     fn set_page_inner(&mut self, ctx: &Context, page: Page) {
+        self.change_view(ctx, page.clone());
         // Setting the page often requires some associated actions:
         match &page {
             Page::Feed(feed_kind) => {
@@ -1039,8 +1055,6 @@ impl GossipUi {
 
         // clear some search state
         GLOBALS.events_being_searched_for.write().clear();
-
-        self.page = page;
     }
 
     fn bottom_panel(&mut self, ctx: &Context) {
@@ -1804,51 +1818,52 @@ impl GossipUi {
     }
 
     #[cfg(feature = "video-ffmpeg")]
-    pub fn try_get_player(
+    fn ensure_video_player(
         &mut self,
         ctx: &Context,
         url: Url,
         volatile: bool,
         file_metadata: Option<&FileMetadata>,
-    ) -> MediaLoadingResult<Rc<RefCell<egui_video::Player>>> {
+    ) -> MediaLoadingResult<()> {
+        if !self.video_players.allows_rendering(&url) {
+            return MediaLoadingResult::Disabled;
+        }
+
         // Do not keep retrying if failed
         if let Some(failure) = GLOBALS.media.has_failed(&url.to_unchecked_url()) {
             return MediaLoadingResult::Failed(failure);
         }
 
         // see if we already have a player for this video
-        if let Some(player) = self.video_players.get(&url) {
-            return MediaLoadingResult::Ready(player.to_owned());
+        if self.video_players.get_mut(&url).is_some() {
+            return MediaLoadingResult::Ready(());
         }
 
         match GLOBALS.media.get_data(&url, volatile, file_metadata) {
             MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
             MediaLoadingResult::Loading => MediaLoadingResult::Loading,
             MediaLoadingResult::Ready(bytes) => {
-                if let Ok(player) = Player::new_from_bytes(ctx, &bytes) {
-                    if let Some(audio) = &mut self.audio_device {
-                        if let Ok(player) = player.with_audio(audio) {
-                            let player_ref = Rc::new(RefCell::new(player));
-                            self.video_players.insert(url.clone(), player_ref.clone());
-                            MediaLoadingResult::Ready(player_ref)
-                        } else {
-                            let failure = "Player setup with audio failed".to_owned();
-                            GLOBALS
-                                .media
-                                .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                            MediaLoadingResult::Failed(failure)
-                        }
-                    } else {
-                        let player_ref = Rc::new(RefCell::new(player));
-                        self.video_players.insert(url.clone(), player_ref.clone());
-                        MediaLoadingResult::Ready(player_ref)
+                let player = Player::new_from_bytes(ctx, &bytes)
+                    .map_err(|_| "Player setup failed")
+                    .and_then(|player| match &mut self.audio_device {
+                        Some(audio) => player
+                            .with_audio(audio)
+                            .map_err(|_| "Player setup with audio failed"),
+                        None => Ok(player),
+                    });
+                match player {
+                    Ok(player) => {
+                        self.video_sizes
+                            .insert(url.clone(), vec2(player.width as f32, player.height as f32));
+                        self.video_players.insert(url, player);
+                        MediaLoadingResult::Ready(())
                     }
-                } else {
-                    let failure = "Player setup failed".to_owned();
-                    GLOBALS
-                        .media
-                        .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                    MediaLoadingResult::Failed(failure)
+                    Err(failure) => {
+                        GLOBALS
+                            .media
+                            .set_has_failed(&url.to_unchecked_url(), failure.to_owned());
+                        MediaLoadingResult::Failed(failure.to_owned())
+                    }
                 }
             }
             MediaLoadingResult::Failed(s) => MediaLoadingResult::Failed(s),
@@ -2231,6 +2246,36 @@ impl eframe::App for GossipUi {
     // We also have to schedule repaints when something changes with things like
     // ctx.schedule_repaint()
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        #[cfg(feature = "video-ffmpeg")]
+        self.video_players.begin_pass();
+        self.update_ui(ctx, frame);
+        // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
+        #[cfg(feature = "video-ffmpeg")]
+        self.video_players.finish_pass();
+    }
+
+    #[cfg(feature = "video-ffmpeg")]
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.video_players.leave_view();
+        if let (Some(renderer), Some(gl)) = (self.glow_video_renderer.take(), gl) {
+            // eframe invokes this hook before destroying the current Glow context.
+            unsafe { renderer.shutdown(gl) };
+        }
+    }
+}
+
+#[cfg(feature = "video-ffmpeg")]
+impl video_playback::Playback for Player {
+    fn stop(&mut self) {
+        // The shared SDL mixer can still drain this player's buffered samples after
+        // stop. Mute this stream before releasing it; never pause the shared device.
+        self.audio_volume.set(0.0);
+        Player::stop(self);
+    }
+}
+
+impl GossipUi {
+    fn update_ui(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         // Run only on first frame
         if self.frame_count == 0 {
             // Initialize scaling, now that we have a Viewport
@@ -2555,15 +2600,6 @@ impl eframe::App for GossipUi {
                     Page::Wizard(_) => unreachable!(),
                 }
             });
-    }
-
-    #[cfg(feature = "video-ffmpeg")]
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        self.video_players.clear();
-        if let (Some(renderer), Some(gl)) = (self.glow_video_renderer.take(), gl) {
-            // eframe invokes this hook before destroying the current Glow context.
-            unsafe { renderer.shutdown(gl) };
-        }
     }
 }
 

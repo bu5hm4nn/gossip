@@ -217,8 +217,25 @@ fn try_render_video(
     volatile: bool,
     file_metadata: Option<FileMetadata>,
 ) -> bool {
+    if !app.video_players.allows_rendering(&url) {
+        return false;
+    }
+
     let show_full_width = app.media_full_width_list.contains(&url);
-    match app.try_get_player(ui.ctx(), url.clone(), volatile, file_metadata.as_ref()) {
+    let size = app
+        .video_sizes
+        .get(&url)
+        .map(|&size| media_scale(show_full_width, ui, size));
+    let height = size.map_or_else(|| media_size_limit(show_full_width, ui).y, |size| size.y);
+    if skip_video_load(ui, height, app.video_players.get_mut(&url).is_some()) {
+        if let Some(size) = size.filter(|_| read_setting!(load_media)) {
+            ui.allocate_space(size);
+            return true;
+        }
+        return false;
+    }
+
+    match app.ensure_video_player(ui.ctx(), url.clone(), volatile, file_metadata.as_ref()) {
         MediaLoadingResult::Disabled => {
             // will render link
             false
@@ -252,33 +269,25 @@ fn try_render_video(
                 });
             true
         }
-        MediaLoadingResult::Ready(player_ref) => {
-            if let Ok(mut player) = player_ref.try_borrow_mut() {
-                let size = media_scale(
-                    show_full_width,
-                    ui,
-                    Vec2 {
-                        x: player.width as f32,
-                        y: player.height as f32,
-                    },
-                );
+        MediaLoadingResult::Ready(()) => {
+            let player = app.video_players.get_mut(&url).expect("player is ready");
+            let size = media_scale(
+                show_full_width,
+                ui,
+                Vec2::new(player.width as f32, player.height as f32),
+            );
+            let response = player.ui(ui, [size.x, size.y]);
 
-                let response = player.ui(ui, [size.x, size.y]);
-
-                // A preview click can expand the video, but clicks on the expanded
-                // video belong to the player's play/pause control, not to resizing.
-                if !show_full_width && response.clicked() {
-                    app.media_full_width_list.insert(url.clone());
-                }
-                add_media_menu(app, ui, url.clone(), &response, false);
-
-                if !ui.is_rect_visible(response.rect)
-                    || (show_full_width && !app.media_full_width_list.contains(&url))
-                {
-                    player.stop();
-                }
+            if video_rect_visible(ui, response.rect) {
+                app.video_players.record_visible(&url);
             }
 
+            // A preview click can expand the video, but clicks on the expanded
+            // video belong to the player's play/pause control, not to resizing.
+            if !show_full_width && response.clicked() {
+                app.media_full_width_list.insert(url.clone());
+            }
+            add_media_menu(app, ui, url, &response, false);
             true
         }
         MediaLoadingResult::Failed(ref s) => {
@@ -310,9 +319,88 @@ fn show(app: &mut GossipUi, url: &Url, privacy_issue: bool) -> bool {
     overriding_show || (show_media_setting && !overriding_hide && !privacy_issue)
 }
 
-fn media_scale(show_full_width: bool, ui: &Ui, media_size: Vec2) -> Vec2 {
-    let aspect = media_size.x / media_size.y;
-    let ui_max = if show_full_width {
+#[cfg(feature = "video-ffmpeg")]
+fn skip_video_load(ui: &Ui, height: f32, has_player: bool) -> bool {
+    // An existing player must report its actual widget rectangle for this pass.
+    if has_player {
+        return false;
+    }
+    if !ui.is_visible() {
+        return true;
+    }
+
+    let row = ui.cursor();
+    // Only estimate bounds at the start of a left-to-right row, where the widget
+    // won't wrap again. Centering can move a video above the point returned by
+    // next_widget_position(), which measures a zero-sized widget.
+    if ui.layout().main_dir() != egui::Direction::LeftToRight || row.left() > ui.max_rect().left() {
+        return false;
+    }
+    let clip = ui.clip_rect();
+    row.top() >= clip.bottom() || row.bottom().max(row.top() + height) <= clip.top()
+}
+
+#[cfg(all(test, feature = "video-ffmpeg"))]
+#[test]
+fn wrapped_video_strip_at_lower_clip_edge_is_not_culled() {
+    egui::__run_test_ui(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let top = ui.cursor().top();
+            let clip = ui.clip_rect();
+            let size = egui::vec2(80.0, 32.0);
+            ui.set_clip_rect(clip.with_max_y(top));
+            assert!(skip_video_load(ui, size.y, false));
+            assert!(!skip_video_load(ui, size.y, true));
+
+            ui.set_clip_rect(clip.with_max_y(top + 2.0));
+            assert!(ui.next_widget_position().y > ui.clip_rect().bottom());
+
+            let cull_cached = skip_video_load(ui, size.y, true);
+            let cull_unloaded = skip_video_load(ui, size.y, false);
+            let (_, response) = ui.allocate_exact_size(size, egui::Sense::click());
+            assert!(video_rect_visible(ui, response.rect));
+            assert!(response.rect.bottom() > ui.clip_rect().bottom());
+            assert!(!cull_cached, "cached playback must reach the real widget");
+            assert!(
+                !cull_unloaded,
+                "a potentially visible video must be loadable"
+            );
+        });
+    });
+}
+
+#[cfg(feature = "video-ffmpeg")]
+fn video_rect_visible(ui: &Ui, rect: egui::Rect) -> bool {
+    ui.is_visible() && ui.clip_rect().intersect(rect).is_positive()
+}
+
+#[cfg(all(test, feature = "video-ffmpeg"))]
+#[test]
+fn video_visibility_requires_positive_overlap_with_ui_clip() {
+    egui::__run_test_ui(|ui| {
+        use egui::{pos2, Rect};
+
+        ui.set_clip_rect(Rect::from_min_max(pos2(50.0, 50.0), pos2(150.0, 150.0)));
+        assert!(video_rect_visible(
+            ui,
+            Rect::from_min_max(pos2(25.0, 25.0), pos2(75.0, 75.0))
+        ));
+        assert!(!video_rect_visible(
+            ui,
+            Rect::from_min_max(pos2(25.0, 25.0), pos2(50.0, 50.0))
+        ));
+        assert!(!video_rect_visible(
+            ui,
+            Rect::from_min_max(pos2(0.0, 60.0), pos2(30.0, 100.0))
+        ));
+        ui.scope_builder(egui::UiBuilder::new().invisible(), |ui| {
+            assert!(!video_rect_visible(ui, ui.clip_rect()));
+        });
+    });
+}
+
+fn media_size_limit(show_full_width: bool, ui: &Ui) -> Vec2 {
+    if show_full_width {
         Vec2::new(
             ui.available_width() * 0.9,
             ui.ctx().screen_rect().height() * 0.9,
@@ -322,7 +410,12 @@ fn media_scale(show_full_width: bool, ui: &Ui, media_size: Vec2) -> Vec2 {
             ui.available_width() / 2.0,
             ui.ctx().screen_rect().height() / 3.0,
         )
-    };
+    }
+}
+
+fn media_scale(show_full_width: bool, ui: &Ui, media_size: Vec2) -> Vec2 {
+    let aspect = media_size.x / media_size.y;
+    let ui_max = media_size_limit(show_full_width, ui);
 
     // determine maximum x and y sizes
     let max_x = if ui_max.x > media_size.x {
@@ -377,6 +470,9 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                 {
                     app.media_hide_list.insert(url.clone());
                     app.media_show_list.remove(&url);
+                    #[cfg(feature = "video-ffmpeg")]
+                    app.video_players.suppress_for_pass(&url);
+                    ui.ctx().request_repaint();
                 }
                 ui.add_space(SPACE);
                 if ui
@@ -434,12 +530,18 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                         ("+", "Expand video")
                     };
                     if ui
-                        .add_sized(BTN_SIZE, egui::Button::new(RichText::new(icon).size(TXT_SIZE)))
+                        .add_sized(
+                            BTN_SIZE,
+                            egui::Button::new(RichText::new(icon).size(TXT_SIZE)),
+                        )
                         .on_hover_text(label)
                         .clicked()
                     {
                         if expanded {
                             app.media_full_width_list.remove(&url);
+                            #[cfg(feature = "video-ffmpeg")]
+                            app.video_players.suppress_for_pass(&url);
+                            ui.ctx().request_repaint();
                         } else {
                             app.media_full_width_list.insert(url);
                         }
