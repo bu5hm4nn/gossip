@@ -1122,7 +1122,7 @@ impl Overlord {
             .upload(file, base_url, hash, mime, metadata.len())
             .await;
         if let Ok(ref bd) = result {
-            println!("UPLOADED:  {} -> {}", pathbuf.display(), &bd.url);
+            println!("UPLOADED:  {} -> {}", pathbuf.display(), bd.url);
         }
         GLOBALS.blossom_uploads.insert(pathbuf, result);
 
@@ -3046,7 +3046,7 @@ impl Overlord {
                 }
 
                 // Get the most recent seen_on
-                seen_on.sort_by(|a, b| a.1.cmp(&b.1));
+                seen_on.sort_by_key(|a| a.1);
                 seen_on.pop().unwrap().0
             };
 
@@ -3447,15 +3447,13 @@ impl Overlord {
 
             tracing::debug!(target: "client", "post_event_and_wait_for_result...");
 
-            let lockable = GLOBALS.identity.inner_lockable()
+            let lockable = GLOBALS
+                .identity
+                .inner_lockable()
                 .ok_or(Error::from("identity not available for relay test"))?;
 
             let posted_outbox = match conn
-                .post_event_and_wait_for_result(
-                    outbox_event.clone(),
-                    timeout,
-                    Some(lockable),
-                )
+                .post_event_and_wait_for_result(outbox_event.clone(), timeout, Some(lockable))
                 .await
             {
                 Ok((true, _)) => RelayTestResult::Pass,
@@ -3544,15 +3542,13 @@ impl Overlord {
         let fetched_inbox = {
             tracing::debug!(target: "client", "Testing posting to the outbox as ourselves");
 
-            let lockable = GLOBALS.identity.inner_lockable()
+            let lockable = GLOBALS
+                .identity
+                .inner_lockable()
                 .ok_or(Error::from("identity not available for relay test"))?;
 
             match conn
-                .subscribe_and_wait_for_events(
-                    inbox_filter.clone(),
-                    timeout,
-                    Some(lockable),
-                )
+                .subscribe_and_wait_for_events(inbox_filter.clone(), timeout, Some(lockable))
                 .await
             {
                 Ok(events) => {
