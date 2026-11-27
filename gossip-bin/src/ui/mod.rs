@@ -66,7 +66,7 @@ use egui::{
 };
 use egui_file_dialog::FileDialog;
 #[cfg(feature = "video-ffmpeg")]
-use egui_video::{AudioDevice, Player};
+use egui_video::{AudioDevice, GlowVideoRenderer, Player};
 use egui_winit::egui::Rect;
 use egui_winit::egui::Response;
 use egui_winit::egui::ViewportBuilder;
@@ -435,6 +435,8 @@ struct GossipUi {
     audio_device: Option<AudioDevice>,
     #[cfg(feature = "video-ffmpeg")]
     video_players: HashMap<Url, Rc<RefCell<egui_video::Player>>>,
+    #[cfg(feature = "video-ffmpeg")]
+    glow_video_renderer: Option<GlowVideoRenderer>,
     // dismissed libsdl2 warning
     #[cfg(feature = "video-ffmpeg")]
     warn_no_libsdl2_dismissed: bool,
@@ -683,6 +685,18 @@ impl GossipUi {
             device
         };
 
+        #[cfg(feature = "video-ffmpeg")]
+        let glow_video_renderer = cctx.gl.as_ref().and_then(|gl| {
+            // eframe creates the app with its Glow context current.
+            match unsafe { GlowVideoRenderer::install(&cctx.egui_ctx, gl) } {
+                Ok(renderer) => Some(renderer),
+                Err(error) => {
+                    tracing::warn!(%error, "Glow video unavailable; using CPU video");
+                    None
+                }
+            }
+        });
+
         // start with a fallback DPI here, unless we are overriding anyways
         // we won't know the native DPI until the `Viewport` has been created
         let (override_dpi, override_dpi_value): (bool, u32) = match read_setting!(override_dpi) {
@@ -751,6 +765,8 @@ impl GossipUi {
             audio_device,
             #[cfg(feature = "video-ffmpeg")]
             video_players: HashMap::new(),
+            #[cfg(feature = "video-ffmpeg")]
+            glow_video_renderer,
             #[cfg(feature = "video-ffmpeg")]
             warn_no_libsdl2_dismissed: false,
             next_frame: Instant::now(),
@@ -2539,6 +2555,15 @@ impl eframe::App for GossipUi {
                     Page::Wizard(_) => unreachable!(),
                 }
             });
+    }
+
+    #[cfg(feature = "video-ffmpeg")]
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.video_players.clear();
+        if let (Some(renderer), Some(gl)) = (self.glow_video_renderer.take(), gl) {
+            // eframe invokes this hook before destroying the current Glow context.
+            unsafe { renderer.shutdown(gl) };
+        }
     }
 }
 
