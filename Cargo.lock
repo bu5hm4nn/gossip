@@ -1697,6 +1697,7 @@ dependencies = [
 [[package]]
 name = "egui-video"
 version = "0.1.0"
+source = "git+https://github.com/bu5hm4nn/egui-video?rev=e4cb0cf1fa15951eaf52f1af718d7115b13868db#e4cb0cf1fa15951eaf52f1af718d7115b13868db"
 dependencies = [
  "anyhow",
  "chrono",
