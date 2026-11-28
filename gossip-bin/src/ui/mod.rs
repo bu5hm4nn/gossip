@@ -46,7 +46,7 @@ mod search;
 mod seen;
 mod settings;
 mod theme;
-#[cfg(feature = "video-ffmpeg")]
+#[cfg(feature = "egui-video")]
 mod video_playback;
 mod widgets;
 mod wizard;
@@ -65,8 +65,8 @@ use egui::{
     RichText, ScrollArea, Sense, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use egui_file_dialog::FileDialog;
-#[cfg(feature = "video-ffmpeg")]
-use egui_video::{AudioDevice, GlowVideoRenderer, Player};
+#[cfg(feature = "egui-video")]
+use egui_video::{EmbeddedPlayer, VideoContext, VideoPlayer};
 use egui_winit::egui::Rect;
 use egui_winit::egui::Response;
 use egui_winit::egui::ViewportBuilder;
@@ -431,18 +431,13 @@ impl DraftData {
 }
 
 struct GossipUi {
-    #[cfg(feature = "video-ffmpeg")]
-    audio_device: Option<AudioDevice>,
-    #[cfg(feature = "video-ffmpeg")]
-    video_players: video_playback::VideoPlayers<Url, Player>,
-    // Intrinsic dimensions can outlive the player for offscreen layout without decoding.
-    #[cfg(feature = "video-ffmpeg")]
+    #[cfg(feature = "egui-video")]
+    video_players: video_playback::VideoPlayers<Url, EmbeddedPlayer>,
+    #[cfg(feature = "egui-video")]
+    video_context: Option<VideoContext>,
+    // Retain intrinsic dimensions after an offscreen player is released.
+    #[cfg(feature = "egui-video")]
     video_sizes: HashMap<Url, Vec2>,
-    #[cfg(feature = "video-ffmpeg")]
-    glow_video_renderer: Option<GlowVideoRenderer>,
-    // dismissed libsdl2 warning
-    #[cfg(feature = "video-ffmpeg")]
-    warn_no_libsdl2_dismissed: bool,
 
     // Rendering
     next_frame: Instant,
@@ -675,30 +670,14 @@ impl GossipUi {
             )
         };
 
-        #[cfg(feature = "video-ffmpeg")]
-        let audio_device = {
-            let mut device = None;
-            if let Ok(init) = sdl2::init() {
-                if let Ok(audio) = init.audio() {
-                    if let Ok(dev) = egui_video::init_audio_device(&audio) {
-                        device = Some(dev);
-                    }
-                }
+        #[cfg(feature = "egui-video")]
+        let video_context = match VideoContext::new(cctx) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                tracing::warn!(%error, "Inline video unavailable");
+                None
             }
-            device
         };
-
-        #[cfg(feature = "video-ffmpeg")]
-        let glow_video_renderer = cctx.gl.as_ref().and_then(|gl| {
-            // eframe creates the app with its Glow context current.
-            match unsafe { GlowVideoRenderer::install(&cctx.egui_ctx, gl) } {
-                Ok(renderer) => Some(renderer),
-                Err(error) => {
-                    tracing::warn!(%error, "Glow video unavailable; using CPU video");
-                    None
-                }
-            }
-        });
 
         // start with a fallback DPI here, unless we are overriding anyways
         // we won't know the native DPI until the `Viewport` has been created
@@ -764,16 +743,12 @@ impl GossipUi {
         }));
 
         GossipUi {
-            #[cfg(feature = "video-ffmpeg")]
-            audio_device,
-            #[cfg(feature = "video-ffmpeg")]
+            #[cfg(feature = "egui-video")]
             video_players: video_playback::VideoPlayers::default(),
-            #[cfg(feature = "video-ffmpeg")]
+            #[cfg(feature = "egui-video")]
             video_sizes: HashMap::new(),
-            #[cfg(feature = "video-ffmpeg")]
-            glow_video_renderer,
-            #[cfg(feature = "video-ffmpeg")]
-            warn_no_libsdl2_dismissed: false,
+            #[cfg(feature = "egui-video")]
+            video_context,
             next_frame: Instant::now(),
             override_dpi,
             override_dpi_value,
@@ -955,7 +930,7 @@ impl GossipUi {
 
     fn change_view(&mut self, ctx: &Context, page: Page) {
         if self.page != page {
-            #[cfg(feature = "video-ffmpeg")]
+            #[cfg(feature = "egui-video")]
             self.video_players.leave_view();
             self.page = page;
             // Render destination videos on a fresh pass, not in the old view's render stack.
@@ -1817,10 +1792,9 @@ impl GossipUi {
         }
     }
 
-    #[cfg(feature = "video-ffmpeg")]
+    #[cfg(feature = "egui-video")]
     fn ensure_video_player(
         &mut self,
-        ctx: &Context,
         url: Url,
         volatile: bool,
         file_metadata: Option<&FileMetadata>,
@@ -1828,6 +1802,10 @@ impl GossipUi {
         if !self.video_players.allows_rendering(&url) {
             return MediaLoadingResult::Disabled;
         }
+
+        let Some(video) = &self.video_context else {
+            return MediaLoadingResult::Disabled;
+        };
 
         // Do not keep retrying if failed
         if let Some(failure) = GLOBALS.media.has_failed(&url.to_unchecked_url()) {
@@ -1843,26 +1821,17 @@ impl GossipUi {
             MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
             MediaLoadingResult::Loading => MediaLoadingResult::Loading,
             MediaLoadingResult::Ready(bytes) => {
-                let player = Player::new_from_bytes(ctx, &bytes)
-                    .map_err(|_| "Player setup failed")
-                    .and_then(|player| match &mut self.audio_device {
-                        Some(audio) => player
-                            .with_audio(audio)
-                            .map_err(|_| "Player setup with audio failed"),
-                        None => Ok(player),
-                    });
-                match player {
+                match video.from_bytes(&bytes) {
                     Ok(player) => {
-                        self.video_sizes
-                            .insert(url.clone(), vec2(player.width as f32, player.height as f32));
                         self.video_players.insert(url, player);
                         MediaLoadingResult::Ready(())
                     }
-                    Err(failure) => {
+                    Err(error) => {
+                        let failure = error.to_string();
                         GLOBALS
                             .media
-                            .set_has_failed(&url.to_unchecked_url(), failure.to_owned());
-                        MediaLoadingResult::Failed(failure.to_owned())
+                            .set_has_failed(&url.to_unchecked_url(), failure.clone());
+                        MediaLoadingResult::Failed(failure)
                     }
                 }
             }
@@ -2246,31 +2215,24 @@ impl eframe::App for GossipUi {
     // We also have to schedule repaints when something changes with things like
     // ctx.schedule_repaint()
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
-        #[cfg(feature = "video-ffmpeg")]
-        self.video_players.begin_pass();
+        #[cfg(feature = "egui-video")]
+        {
+            if let Some(video) = &self.video_context {
+                video.begin_frame();
+            }
+            self.video_players.begin_pass();
+        }
         self.update_ui(ctx, frame);
         // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
-        #[cfg(feature = "video-ffmpeg")]
+        #[cfg(feature = "egui-video")]
         self.video_players.finish_pass();
-    }
-
-    #[cfg(feature = "video-ffmpeg")]
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        self.video_players.leave_view();
-        if let (Some(renderer), Some(gl)) = (self.glow_video_renderer.take(), gl) {
-            // eframe invokes this hook before destroying the current Glow context.
-            unsafe { renderer.shutdown(gl) };
-        }
     }
 }
 
-#[cfg(feature = "video-ffmpeg")]
-impl video_playback::Playback for Player {
+#[cfg(feature = "egui-video")]
+impl video_playback::Playback for EmbeddedPlayer {
     fn stop(&mut self) {
-        // The shared SDL mixer can still drain this player's buffered samples after
-        // stop. Mute this stream before releasing it; never pause the shared device.
-        self.audio_volume.set(0.0);
-        Player::stop(self);
+        VideoPlayer::stop(self);
     }
 }
 
@@ -2479,17 +2441,6 @@ impl GossipUi {
             (false, false)
         };
 
-        let has_warning = {
-            #[cfg(feature = "video-ffmpeg")]
-            {
-                !self.warn_no_libsdl2_dismissed && self.audio_device.is_none()
-            }
-            #[cfg(not(feature = "video-ffmpeg"))]
-            {
-                false
-            }
-        };
-
         egui::TopBottomPanel::top("top-panel")
             .frame(
                 egui::Frame::side_top_panel(&self.theme.get_style()).inner_margin(egui::Margin {
@@ -2502,25 +2453,9 @@ impl GossipUi {
             .resizable(true)
             .show_animated(
                 ctx,
-                show_top_post_area || has_warning,
+                show_top_post_area,
                 |ui| {
                     self.begin_ui(ui);
-                    #[cfg(feature = "video-ffmpeg")]
-                    {
-                        if has_warning {
-                            widgets::warning_frame(ui, self, |ui, app| {
-                                ui.label("You have compiled gossip with 'video-ffmpeg' option but no audio device was found on your system. Make sure you have followed the instructions at ");
-                                ui.hyperlink("https://github.com/Rust-SDL2/rust-sdl2");
-                                ui.label("and installed 'libsdl2-dev' package for your system.");
-                                ui.end_row();
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::default()), |ui| {
-                                    if ui.link("Dismiss message").clicked() {
-                                        app.warn_no_libsdl2_dismissed = true;
-                                    }
-                                });
-                            });
-                        }
-                    }
                     if show_top_post_area {
                         feed::post::posting_area(self, ctx, frame, ui);
                     }
