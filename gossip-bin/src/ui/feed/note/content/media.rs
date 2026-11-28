@@ -209,7 +209,7 @@ fn try_render_image(
     }
 }
 
-#[cfg(feature = "video-ffmpeg")]
+#[cfg(feature = "egui-video")]
 fn try_render_video(
     app: &mut GossipUi,
     ui: &mut Ui,
@@ -235,7 +235,7 @@ fn try_render_video(
         return false;
     }
 
-    match app.ensure_video_player(ui.ctx(), url.clone(), volatile, file_metadata.as_ref()) {
+    match app.ensure_video_player(url.clone(), volatile, file_metadata.as_ref()) {
         MediaLoadingResult::Disabled => {
             // will render link
             false
@@ -270,13 +270,32 @@ fn try_render_video(
             true
         }
         MediaLoadingResult::Ready(()) => {
+            use egui_video::VideoPlayer;
+
             let player = app.video_players.get_mut(&url).expect("player is ready");
-            let size = media_scale(
-                show_full_width,
-                ui,
-                Vec2::new(player.width as f32, player.height as f32),
-            );
+
+            let dimensions = player.dimensions().map(|[w, h]| Vec2::new(w as f32, h as f32));
+            if let Some(dimensions) = dimensions {
+                app.video_sizes.insert(url.clone(), dimensions);
+            }
+            let size = if let Some(intrinsic_size) =
+                dimensions.or_else(|| app.video_sizes.get(&url).copied())
+            {
+                media_scale(show_full_width, ui, intrinsic_size)
+            } else {
+                let limit = media_size_limit(show_full_width, ui);
+                let width = limit.x.min(limit.y * 16.0 / 9.0).max(1.0);
+                Vec2::new(width, width * 9.0 / 16.0)
+            };
             let response = player.ui(ui, [size.x, size.y]);
+            if let Some(error) = player.take_error() {
+                let failure = error.to_string();
+                GLOBALS
+                    .media
+                    .set_has_failed(&url.to_unchecked_url(), failure.clone());
+                ui.colored_label(app.theme.notice_marker_text_color(), failure);
+                return false;
+            }
 
             if video_rect_visible(ui, response.rect) {
                 app.video_players.record_visible(&url);
@@ -299,7 +318,7 @@ fn try_render_video(
     }
 }
 
-#[cfg(not(feature = "video-ffmpeg"))]
+#[cfg(not(feature = "egui-video"))]
 fn try_render_video(
     _app: &mut GossipUi,
     _ui: &mut Ui,
@@ -319,7 +338,7 @@ fn show(app: &mut GossipUi, url: &Url, privacy_issue: bool) -> bool {
     overriding_show || (show_media_setting && !overriding_hide && !privacy_issue)
 }
 
-#[cfg(feature = "video-ffmpeg")]
+#[cfg(feature = "egui-video")]
 fn skip_video_load(ui: &Ui, height: f32, has_player: bool) -> bool {
     // An existing player must report its actual widget rectangle for this pass.
     if has_player {
@@ -340,7 +359,7 @@ fn skip_video_load(ui: &Ui, height: f32, has_player: bool) -> bool {
     row.top() >= clip.bottom() || row.bottom().max(row.top() + height) <= clip.top()
 }
 
-#[cfg(all(test, feature = "video-ffmpeg"))]
+#[cfg(all(test, feature = "egui-video"))]
 #[test]
 fn wrapped_video_strip_at_lower_clip_edge_is_not_culled() {
     egui::__run_test_ui(|ui| {
@@ -369,12 +388,12 @@ fn wrapped_video_strip_at_lower_clip_edge_is_not_culled() {
     });
 }
 
-#[cfg(feature = "video-ffmpeg")]
+#[cfg(feature = "egui-video")]
 fn video_rect_visible(ui: &Ui, rect: egui::Rect) -> bool {
     ui.is_visible() && ui.clip_rect().intersect(rect).is_positive()
 }
 
-#[cfg(all(test, feature = "video-ffmpeg"))]
+#[cfg(all(test, feature = "egui-video"))]
 #[test]
 fn video_visibility_requires_positive_overlap_with_ui_clip() {
     egui::__run_test_ui(|ui| {
@@ -470,7 +489,7 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                 {
                     app.media_hide_list.insert(url.clone());
                     app.media_show_list.remove(&url);
-                    #[cfg(feature = "video-ffmpeg")]
+                    #[cfg(feature = "egui-video")]
                     app.video_players.suppress_for_pass(&url);
                     ui.ctx().request_repaint();
                 }
@@ -539,7 +558,7 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                     {
                         if expanded {
                             app.media_full_width_list.remove(&url);
-                            #[cfg(feature = "video-ffmpeg")]
+                            #[cfg(feature = "egui-video")]
                             app.video_players.suppress_for_pass(&url);
                             ui.ctx().request_repaint();
                         } else {
