@@ -37,7 +37,7 @@ pub(super) fn render_content(
 
         let content_start = ui.next_widget_position();
 
-        for segment in note.shattered_content.segments.iter() {
+        for (segment_index, segment) in note.shattered_content.segments.iter().enumerate() {
             if ui.next_widget_position().y > content_start.y + MAX_POST_HEIGHT {
                 if !app.opened.contains(&note.event.id) {
                     ui.end_row();
@@ -203,7 +203,9 @@ pub(super) fn render_content(
                         }
                     }
                 }
-                ContentSegment::Hyperlink(linkspan) => render_hyperlink(app, ui, &note, linkspan),
+                ContentSegment::Hyperlink(linkspan) => {
+                    render_hyperlink(app, ui, &note, linkspan, segment_index)
+                }
                 ContentSegment::Plain(textspan) => {
                     if render_plain(app, ui, &note, textspan, as_deleted, content_start) {
                         // returns true if it did a 'show more'
@@ -233,6 +235,7 @@ pub(super) fn render_hyperlink(
     ui: &mut Ui,
     note: &Ref<NoteData>,
     linkspan: &Span,
+    _segment_index: usize,
 ) {
     let link = match note.shattered_content.slice(linkspan) {
         Some(l) => l,
@@ -241,6 +244,20 @@ pub(super) fn render_hyperlink(
             return;
         }
     };
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if !note.direct_message
+        && matches!(app.page, Page::Feed(ref kind) if !matches!(kind, FeedKind::DmChat(_)))
+        && read_setting!(load_media)
+        && !read_setting!(offline)
+    {
+        if let Ok(url) = url::Url::parse(link) {
+            let id = ui.make_persistent_id(("youtube", note.event.id, _segment_index));
+            if app.youtube_player.show(ui, id, &url) {
+                return;
+            }
+        }
+    }
 
     // Check for a matching imeta tag
     let mut file_metadata: Option<FileMetadata> = None;

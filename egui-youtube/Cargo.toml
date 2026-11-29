@@ -1,0 +1,33 @@
+[package]
+name = "egui-youtube"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+native-e2e = ["dep:eframe"]
+
+[[bin]]
+name = "egui-youtube-e2e"
+path = "src/native_e2e_main.rs"
+required-features = ["native-e2e"]
+
+[dependencies]
+url = { workspace = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+block2 = "0.6"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
+egui = "0.31.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSEvent", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKPreferences", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
+raw-window-handle = "0.6"
+# Share Gossip's existing reqwest version instead of adding a second HTTP stack.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+wry = { version = "0.58.2", default-features = false }

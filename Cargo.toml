@@ -1,9 +1,12 @@
 [workspace]
 members = [
+  "egui-youtube",
+  "egui-youtube/examples/feed",
   "gossip-lib",
   "gossip-bin",
   "gossip-cache",
 ]
+default-members = ["gossip-lib", "gossip-bin", "gossip-cache"]
 resolver = "2"
 
 [workspace.dependencies]
