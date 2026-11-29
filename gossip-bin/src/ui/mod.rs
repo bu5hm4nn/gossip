@@ -433,6 +433,8 @@ impl DraftData {
 struct GossipUi {
     #[cfg(feature = "egui-video")]
     video_players: video_playback::VideoPlayers<Url, EmbeddedPlayer>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    youtube_player: egui_youtube::YouTubePlayer,
     #[cfg(feature = "egui-video")]
     video_context: Option<VideoContext>,
     // Retain intrinsic dimensions after an offscreen player is released.
@@ -745,6 +747,13 @@ impl GossipUi {
         GossipUi {
             #[cfg(feature = "egui-video")]
             video_players: video_playback::VideoPlayers::default(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            youtube_player: {
+                let mut player = egui_youtube::YouTubePlayer::new("com.mikedilger.gossip")
+                    .expect("valid Gossip bundle identifier");
+                player.set_scroll_passthrough(true);
+                player
+            },
             #[cfg(feature = "egui-video")]
             video_sizes: HashMap::new(),
             #[cfg(feature = "egui-video")]
@@ -932,6 +941,8 @@ impl GossipUi {
         if self.page != page {
             #[cfg(feature = "egui-video")]
             self.video_players.leave_view();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            self.youtube_player.close();
             self.page = page;
             // Render destination videos on a fresh pass, not in the old view's render stack.
             ctx.request_repaint();
@@ -2222,10 +2233,14 @@ impl eframe::App for GossipUi {
             }
             self.video_players.begin_pass();
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        self.youtube_player.begin_pass();
         self.update_ui(ctx, frame);
         // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
         #[cfg(feature = "egui-video")]
         self.video_players.finish_pass();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        self.youtube_player.finish_pass(ctx, frame);
     }
 }
 
