@@ -22,6 +22,16 @@ With [scoop](https://scoop.sh/) on **Microsoft Windows**: `scoop install extras/
 
 ## Building from Source
 
+With the `egui-video` feature on Apple Silicon macOS, enabling Fetch Media and
+Prefer Streaming lets Gossip try streaming recognized HTTP(S) video links. The
+usual online, visibility, and privacy rules apply. Gossip reuses a fresh cached
+copy if available for non-volatile media. Otherwise a small range request resolves
+redirects in advance. Nothing plays until you press Play. If preparation or
+stream startup fails, Gossip tries downloading once. If you already pressed Play,
+playback starts when the download is ready. Downloading doesn't add codec support.
+Videos with a declared SHA-256 hash still download and verify before playing;
+other backends retain download-based playback.
+
 ### Step 0 - Possible Reset of Master Branch
 
 If when you pull gossip it doesn't pull cleanly, I may have done a rare force-push. Run these commands to reset your master branch:

@@ -175,7 +175,7 @@ impl Media {
         }
 
         // Do not fetch if disabled
-        if !GLOBALS.db().read_setting_load_media() {
+        if !GLOBALS.db().read_setting_net_load_media() {
             return MediaLoadingResult::Disabled;
         }
 

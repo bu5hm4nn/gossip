@@ -680,7 +680,14 @@ impl Storage {
     def_setting!(offline, b"offline", bool, false);
     def_setting!(load_avatars, b"load_avatars", bool, true);
     def_setting!(enable_identicon, b"enable_identicon", bool, true);
-    def_setting!(load_media, b"load_media", bool, true);
+    // Keep the legacy key so existing Fetch Media preferences survive the rename.
+    def_setting!(net_load_media, b"load_media", bool, true);
+    def_setting!(
+        net_load_media_prefer_streaming,
+        b"net_load_media_prefer_streaming",
+        bool,
+        false
+    );
     def_setting!(check_nip05, b"check_nip05", bool, true);
     def_setting!(wgpu_renderer, b"wgpu_renderer", bool, false);
     def_setting!(
