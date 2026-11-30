@@ -248,7 +248,7 @@ pub(super) fn render_hyperlink(
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !note.direct_message
         && matches!(app.page, Page::Feed(ref kind) if !matches!(kind, FeedKind::DmChat(_)))
-        && read_setting!(load_media)
+        && read_setting!(net_load_media)
         && !read_setting!(offline)
     {
         if let Ok(url) = url::Url::parse(link) {

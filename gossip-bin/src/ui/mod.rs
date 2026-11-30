@@ -66,7 +66,7 @@ use egui::{
 };
 use egui_file_dialog::FileDialog;
 #[cfg(feature = "egui-video")]
-use egui_video::{EmbeddedPlayer, VideoContext, VideoPlayer};
+use egui_video::VideoContext;
 use egui_winit::egui::Rect;
 use egui_winit::egui::Response;
 use egui_winit::egui::ViewportBuilder;
@@ -81,6 +81,8 @@ use nostr_types::RelayUrl;
 use nostr_types::{
     EventKind, FileMetadata, Id, Metadata, MilliSatoshi, Profile, PublicKey, UncheckedUrl, Url,
 };
+#[cfg(feature = "egui-video")]
+use video_playback::{VideoEntry, VideoKey, VideoSource};
 use widgets::ModalEntry;
 
 use std::collections::{HashMap, HashSet};
@@ -432,7 +434,7 @@ impl DraftData {
 
 struct GossipUi {
     #[cfg(feature = "egui-video")]
-    video_players: video_playback::VideoPlayers<Url, EmbeddedPlayer>,
+    video_players: video_playback::VideoPlayers<VideoKey, VideoEntry>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     youtube_player: egui_youtube::YouTubePlayer,
     #[cfg(feature = "egui-video")]
@@ -1804,49 +1806,79 @@ impl GossipUi {
     }
 
     #[cfg(feature = "egui-video")]
+    fn suppress_video_for_pass(&mut self, url: &Url) {
+        for source in [VideoSource::Download, VideoSource::Http] {
+            self.video_players.suppress_for_pass(&(url.clone(), source));
+        }
+    }
+
+    #[cfg(feature = "egui-video")]
+    fn http_video_allowed() -> bool {
+        read_setting!(net_load_media_prefer_streaming)
+            && read_setting!(net_load_media)
+            && !read_setting!(offline)
+            && !GLOBALS.read_runstate.borrow().going_offline()
+    }
+
+    #[cfg(feature = "egui-video")]
     fn ensure_video_player(
         &mut self,
-        url: Url,
+        key: &VideoKey,
         volatile: bool,
         file_metadata: Option<&FileMetadata>,
     ) -> MediaLoadingResult<()> {
-        if !self.video_players.allows_rendering(&url) {
-            return MediaLoadingResult::Disabled;
-        }
-
+        let (url, source) = key;
         let Some(video) = &self.video_context else {
             return MediaLoadingResult::Disabled;
         };
 
-        // Do not keep retrying if failed
-        if let Some(failure) = GLOBALS.media.has_failed(&url.to_unchecked_url()) {
+        // Do not keep retrying if failed.
+        let unchecked_url = url.to_unchecked_url();
+        if let Some(failure) = GLOBALS.media.has_failed(&unchecked_url) {
             return MediaLoadingResult::Failed(failure);
         }
-
-        // see if we already have a player for this video
-        if self.video_players.get_mut(&url).is_some() {
+        if self.video_players.get_mut(key).is_some() {
             return MediaLoadingResult::Ready(());
         }
 
-        match GLOBALS.media.get_data(&url, volatile, file_metadata) {
-            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
-            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
-            MediaLoadingResult::Ready(bytes) => {
-                match video.from_bytes(&bytes) {
-                    Ok(player) => {
-                        self.video_players.insert(url, player);
-                        MediaLoadingResult::Ready(())
-                    }
-                    Err(error) => {
-                        let failure = error.to_string();
-                        GLOBALS
-                            .media
-                            .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                        MediaLoadingResult::Failed(failure)
-                    }
-                }
+        if *source == VideoSource::Http {
+            self.video_players
+                .insert(key.clone(), VideoEntry::WaitingForVisibility);
+            return MediaLoadingResult::Ready(());
+        }
+        match Self::open_downloaded_video(video, url, volatile, file_metadata) {
+            MediaLoadingResult::Ready(player) => {
+                self.video_players
+                    .insert(key.clone(), VideoEntry::Player(player));
+                MediaLoadingResult::Ready(())
             }
-            MediaLoadingResult::Failed(s) => MediaLoadingResult::Failed(s),
+            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
+            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
+            MediaLoadingResult::Failed(error) => MediaLoadingResult::Failed(error),
+        }
+    }
+
+    #[cfg(feature = "egui-video")]
+    fn open_downloaded_video(
+        video: &VideoContext,
+        url: &Url,
+        volatile: bool,
+        file_metadata: Option<&FileMetadata>,
+    ) -> MediaLoadingResult<egui_video::EmbeddedPlayer> {
+        match GLOBALS.media.get_data(url, volatile, file_metadata) {
+            MediaLoadingResult::Ready(bytes) => match video.from_bytes(&bytes) {
+                Ok(player) => MediaLoadingResult::Ready(player),
+                Err(error) => {
+                    let failure = error.to_string();
+                    GLOBALS
+                        .media
+                        .set_has_failed(&url.to_unchecked_url(), failure.clone());
+                    MediaLoadingResult::Failed(failure)
+                }
+            },
+            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
+            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
+            MediaLoadingResult::Failed(error) => MediaLoadingResult::Failed(error),
         }
     }
 
@@ -2238,16 +2270,16 @@ impl eframe::App for GossipUi {
         self.update_ui(ctx, frame);
         // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
         #[cfg(feature = "egui-video")]
-        self.video_players.finish_pass();
+        {
+            self.video_players.finish_pass();
+            // Settings or runstate may change after a player was rendered this pass.
+            if !Self::http_video_allowed() {
+                self.video_players
+                    .stop_where(|(_, source)| *source == VideoSource::Http);
+            }
+        }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         self.youtube_player.finish_pass(ctx, frame);
-    }
-}
-
-#[cfg(feature = "egui-video")]
-impl video_playback::Playback for EmbeddedPlayer {
-    fn stop(&mut self) {
-        VideoPlayer::stop(self);
     }
 }
 
@@ -2466,16 +2498,12 @@ impl GossipUi {
                 }),
             )
             .resizable(true)
-            .show_animated(
-                ctx,
-                show_top_post_area,
-                |ui| {
-                    self.begin_ui(ui);
-                    if show_top_post_area {
-                        feed::post::posting_area(self, ctx, frame, ui);
-                    }
-                },
-            );
+            .show_animated(ctx, show_top_post_area, |ui| {
+                self.begin_ui(ui);
+                if show_top_post_area {
+                    feed::post::posting_area(self, ctx, frame, ui);
+                }
+            });
 
         let resizable = true;
 

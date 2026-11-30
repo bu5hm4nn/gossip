@@ -1,6 +1,98 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum VideoSource {
+    Download,
+    Http,
+}
+
+impl VideoSource {
+    pub(super) fn select(
+        url: &url::Url,
+        has_hash: bool,
+        supports_streaming: bool,
+        prefer_streaming: bool,
+    ) -> Self {
+        if prefer_streaming
+            && supports_streaming
+            && !has_hash
+            && matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && gossip_lib::media_url_mimetype(url.path())
+                .is_some_and(|mime| mime.starts_with("video/"))
+        {
+            Self::Http
+        } else {
+            Self::Download
+        }
+    }
+}
+
+pub(super) type VideoKey = (nostr_types::Url, VideoSource);
+
+pub(super) enum PreparedVideo {
+    Cached(Vec<u8>),
+    Stream(nostr_types::Url),
+}
+
+pub(super) enum VideoEntry {
+    WaitingForVisibility,
+    Resolving(
+        tokio::sync::oneshot::Receiver<Result<PreparedVideo, String>>,
+        tokio::task::AbortHandle,
+    ),
+    Streaming {
+        player: egui_video::EmbeddedPlayer,
+        saw_frame: bool,
+    },
+    FallingBack {
+        play_when_ready: bool,
+    },
+    Player(egui_video::EmbeddedPlayer),
+}
+
+impl VideoEntry {
+    pub(super) fn resolve(
+        url: nostr_types::Url,
+        use_cache: bool,
+        ctx: eframe::egui::Context,
+    ) -> Self {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let cached = if use_cache {
+                gossip_lib::GLOBALS.fetcher.read_fresh_cached(&url).await
+            } else {
+                None
+            };
+            let result = match cached {
+                Some(bytes) => Ok(PreparedVideo::Cached(bytes)),
+                None => gossip_lib::Fetcher::resolve_video_stream(&url)
+                    .await
+                    .map(PreparedVideo::Stream)
+                    // Do not expose potentially signed URLs in the feed.
+                    .map_err(|_| "Could not connect to the video stream".to_owned()),
+            };
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
+        Self::Resolving(receive, task.abort_handle())
+    }
+}
+
+impl Playback for VideoEntry {
+    fn stop(&mut self) {
+        match self {
+            Self::WaitingForVisibility | Self::FallingBack { .. } => {}
+            Self::Resolving(_, task) => task.abort(),
+            Self::Streaming { player, .. } | Self::Player(player) => {
+                egui_video::VideoPlayer::stop(player)
+            }
+        }
+    }
+}
+
 pub(super) trait Playback {
     fn stop(&mut self);
 }
@@ -60,6 +152,16 @@ impl<K: Clone + Eq + Hash, P: Playback> VideoPlayers<K, P> {
         });
     }
 
+    pub(super) fn stop_where(&mut self, mut should_stop: impl FnMut(&K) -> bool) {
+        self.players.retain(|key, player| {
+            let stop = should_stop(key);
+            if stop {
+                player.stop();
+            }
+            !stop
+        });
+    }
+
     pub(super) fn allows_rendering(&self, key: &K) -> bool {
         self.rendering && !self.suppressed.contains(key)
     }
@@ -102,6 +204,95 @@ mod tests {
         fn drop(&mut self) {
             self.0.borrow_mut().push("drop");
         }
+    }
+
+    #[test]
+    fn try_streaming_recognized_hashless_http_videos_when_preferred() {
+        let cases = [
+            (
+                "http://example.org/clip.mp4",
+                false,
+                true,
+                VideoSource::Http,
+            ),
+            (
+                "https://example.org/clip.mp4?q=signed",
+                false,
+                true,
+                VideoSource::Http,
+            ),
+            (
+                "https://example.org/clip.mp4",
+                true,
+                true,
+                VideoSource::Download,
+            ),
+            (
+                "https://example.org/clip.mp4",
+                false,
+                false,
+                VideoSource::Download,
+            ),
+            (
+                "ftp://example.org/clip.mp4",
+                false,
+                true,
+                VideoSource::Download,
+            ),
+            (
+                "https://user:pass@example.org/clip.mp4",
+                false,
+                true,
+                VideoSource::Download,
+            ),
+            (
+                "https://example.org/clip.webm",
+                false,
+                true,
+                VideoSource::Http,
+            ),
+            (
+                "https://example.org/clip.MOV",
+                false,
+                true,
+                VideoSource::Http,
+            ),
+            (
+                "https://example.org/image.png",
+                false,
+                true,
+                VideoSource::Download,
+            ),
+        ];
+        for (url, has_hash, supported, expected) in cases {
+            let url = url.parse().unwrap();
+            assert_eq!(
+                VideoSource::select(&url, has_hash, supported, true),
+                expected
+            );
+            assert_eq!(
+                VideoSource::select(&url, has_hash, supported, false),
+                VideoSource::Download
+            );
+        }
+    }
+
+    #[test]
+    fn blocking_streams_drops_only_http_players_even_for_the_same_url() {
+        let mut players = VideoPlayers::default();
+        let stream = ("clip", VideoSource::Http);
+        let download = ("clip", VideoSource::Download);
+        let stream_events = Rc::new(RefCell::new(Vec::new()));
+        let download_events = Rc::new(RefCell::new(Vec::new()));
+        players.begin_pass();
+        players.insert(stream, Probe(stream_events.clone()));
+        players.insert(download, Probe(download_events.clone()));
+        players.record_visible(&stream);
+        players.record_visible(&download);
+        players.finish_pass();
+        players.stop_where(|(_, source)| *source == VideoSource::Http);
+        assert_eq!(*stream_events.borrow(), ["stop", "drop"]);
+        assert!(download_events.borrow().is_empty());
     }
 
     #[test]

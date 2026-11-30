@@ -1820,7 +1820,7 @@ dependencies = [
 [[package]]
 name = "egui-video"
 version = "0.1.0"
-source = "git+https://github.com/bu5hm4nn/egui-video?rev=133124392966f110c0ca143ca11fb5ced2d2fcd7#133124392966f110c0ca143ca11fb5ced2d2fcd7"
+source = "git+https://github.com/bu5hm4nn/egui-video?rev=6aa589aa783eb5637116c677cc14348ff402a5a1#6aa589aa783eb5637116c677cc14348ff402a5a1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -1848,7 +1848,7 @@ dependencies = [
 [[package]]
 name = "egui-video-ffmpeg-desktop"
 version = "0.1.0"
-source = "git+https://github.com/bu5hm4nn/egui-video?rev=133124392966f110c0ca143ca11fb5ced2d2fcd7#133124392966f110c0ca143ca11fb5ced2d2fcd7"
+source = "git+https://github.com/bu5hm4nn/egui-video?rev=6aa589aa783eb5637116c677cc14348ff402a5a1#6aa589aa783eb5637116c677cc14348ff402a5a1"
 dependencies = [
  "ffmpeg-next",
  "sdl2",
@@ -3139,7 +3139,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3598,7 +3598,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07033963ba89ebaf1584d767badaa2e8fcec21aedea6b8c0346d487d49c28667"
 dependencies = [
  "cfg-if",
- "windows-targets 0.53.3",
+ "windows-targets 0.48.5",
 ]
 
 [[package]]
@@ -8051,7 +8051,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.0",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

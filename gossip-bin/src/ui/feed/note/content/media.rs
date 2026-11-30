@@ -1,5 +1,7 @@
 use crate::ui::widgets::{self};
 use crate::ui::GossipUi;
+#[cfg(feature = "egui-video")]
+use crate::ui::{video_playback::PreparedVideo, VideoEntry, VideoSource};
 use eframe::{egui, epaint};
 use egui::{Image, Response, RichText, Ui};
 use epaint::Vec2;
@@ -44,7 +46,7 @@ pub fn show_image(
         if response.clicked() {
             app.media_hide_list.remove(&url);
             app.media_show_list.insert(url.clone());
-            if !read_setting!(load_media) {
+            if !read_setting!(net_load_media) {
                 GLOBALS.status_queue.write().write("Fetch Media setting is disabled. Right-click link to open in browser or copy URL".to_owned());
             }
         }
@@ -100,7 +102,7 @@ pub fn show_video(
         if response.clicked() {
             app.media_hide_list.remove(&url);
             app.media_show_list.insert(url.clone());
-            if !read_setting!(load_media) {
+            if !read_setting!(net_load_media) {
                 GLOBALS.status_queue.write().write("Fetch Media setting is disabled. Right-click link to open in browser or copy URL".to_owned());
             }
         }
@@ -217,7 +219,23 @@ fn try_render_video(
     volatile: bool,
     file_metadata: Option<FileMetadata>,
 ) -> bool {
-    if !app.video_players.allows_rendering(&url) {
+    let Some(video) = &app.video_context else {
+        return false;
+    };
+    let source = VideoSource::select(
+        &url.as_url_crate_url(),
+        file_metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.x.is_some()),
+        video.supports_http_streaming(),
+        read_setting!(net_load_media_prefer_streaming),
+    );
+    if source == VideoSource::Http && !GossipUi::http_video_allowed() {
+        return false;
+    }
+    // A stream from another occurrence of this URL cannot satisfy hash verification.
+    let key = (url.clone(), source);
+    if !app.video_players.allows_rendering(&key) {
         return false;
     }
 
@@ -227,15 +245,15 @@ fn try_render_video(
         .get(&url)
         .map(|&size| media_scale(show_full_width, ui, size));
     let height = size.map_or_else(|| media_size_limit(show_full_width, ui).y, |size| size.y);
-    if skip_video_load(ui, height, app.video_players.get_mut(&url).is_some()) {
-        if let Some(size) = size.filter(|_| read_setting!(load_media)) {
+    if skip_video_load(ui, height, app.video_players.get_mut(&key).is_some()) {
+        if let Some(size) = size.filter(|_| read_setting!(net_load_media)) {
             ui.allocate_space(size);
             return true;
         }
         return false;
     }
 
-    match app.ensure_video_player(url.clone(), volatile, file_metadata.as_ref()) {
+    match app.ensure_video_player(&key, volatile, file_metadata.as_ref()) {
         MediaLoadingResult::Disabled => {
             // will render link
             false
@@ -272,9 +290,13 @@ fn try_render_video(
         MediaLoadingResult::Ready(()) => {
             use egui_video::VideoPlayer;
 
-            let player = app.video_players.get_mut(&url).expect("player is ready");
-
-            let dimensions = player.dimensions().map(|[w, h]| Vec2::new(w as f32, h as f32));
+            let entry = app.video_players.get_mut(&key).expect("player is ready");
+            let dimensions = match entry {
+                VideoEntry::Streaming { player, .. } | VideoEntry::Player(player) => player
+                    .dimensions()
+                    .map(|[w, h]| Vec2::new(w as f32, h as f32)),
+                _ => None,
+            };
             if let Some(dimensions) = dimensions {
                 app.video_sizes.insert(url.clone(), dimensions);
             }
@@ -287,18 +309,119 @@ fn try_render_video(
                 let width = limit.x.min(limit.y * 16.0 / 9.0).max(1.0);
                 Vec2::new(width, width * 9.0 / 16.0)
             };
-            let response = player.ui(ui, [size.x, size.y]);
-            if let Some(error) = player.take_error() {
-                let failure = error.to_string();
-                GLOBALS
-                    .media
-                    .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                ui.colored_label(app.theme.notice_marker_text_color(), failure);
-                return false;
-            }
+            let response = match entry {
+                VideoEntry::WaitingForVisibility => {
+                    let response = ui.add_sized(size, egui::Label::new("Connecting to video…"));
+                    if video_rect_visible(ui, response.rect) {
+                        *entry = VideoEntry::resolve(url.clone(), !volatile, ui.ctx().clone());
+                    }
+                    response
+                }
+                VideoEntry::Resolving(result, _) => {
+                    use tokio::sync::oneshot::error::TryRecvError;
+                    let response = ui.add_sized(size, egui::Label::new("Connecting to video…"));
+                    if video_rect_visible(ui, response.rect) {
+                        let resolved = match result.try_recv() {
+                            Ok(result) => Some(result),
+                            Err(TryRecvError::Empty) => None,
+                            Err(TryRecvError::Closed) => {
+                                Some(Err("Video stream request interrupted".into()))
+                            }
+                        };
+                        if let Some(resolved) = resolved {
+                            let video = app.video_context.as_ref().expect("video context is ready");
+                            // Prepare the player without starting playback.
+                            *entry = match resolved {
+                                Ok(PreparedVideo::Cached(bytes)) => {
+                                    match video.from_bytes(&bytes) {
+                                        Ok(player) => VideoEntry::Player(player),
+                                        Err(_) => VideoEntry::resolve(
+                                            url.clone(),
+                                            false,
+                                            ui.ctx().clone(),
+                                        ),
+                                    }
+                                }
+                                result => {
+                                    let streaming = match result {
+                                        Ok(PreparedVideo::Stream(url)) => {
+                                            video.from_url(url.as_str()).ok()
+                                        }
+                                        _ => None,
+                                    };
+                                    match streaming {
+                                        Some(player) => VideoEntry::Streaming {
+                                            player,
+                                            saw_frame: false,
+                                        },
+                                        None => VideoEntry::FallingBack {
+                                            play_when_ready: false,
+                                        },
+                                    }
+                                }
+                            };
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    response
+                }
+                VideoEntry::Streaming { player, saw_frame } => {
+                    let response = player.ui(ui, [size.x, size.y]);
+                    *saw_frame |= player.dimensions().is_some();
+                    if video_rect_visible(ui, response.rect) {
+                        if let Some(error) = player.take_error() {
+                            if *saw_frame {
+                                return video_load_error(app, ui, &url, error.to_string());
+                            }
+                            // Startup can only fail once playback was requested. Keep that
+                            // request, but recheck visibility before starting the download.
+                            *entry = VideoEntry::FallingBack {
+                                play_when_ready: true,
+                            };
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    response
+                }
+                VideoEntry::FallingBack { play_when_ready } => {
+                    let response = ui.add_sized(
+                        size,
+                        egui::Label::new("Streaming failed; downloading instead…"),
+                    );
+                    if video_rect_visible(ui, response.rect) && GossipUi::http_video_allowed() {
+                        let video = app.video_context.as_ref().expect("video context is ready");
+                        match GossipUi::open_downloaded_video(
+                            video,
+                            &url,
+                            volatile,
+                            file_metadata.as_ref(),
+                        ) {
+                            MediaLoadingResult::Ready(mut player) => {
+                                if *play_when_ready {
+                                    player.play();
+                                }
+                                *entry = VideoEntry::Player(player);
+                                ui.ctx().request_repaint();
+                            }
+                            MediaLoadingResult::Failed(error) => {
+                                return video_load_error(app, ui, &url, error);
+                            }
+                            MediaLoadingResult::Disabled | MediaLoadingResult::Loading => {}
+                        }
+                    }
+                    response
+                }
+                VideoEntry::Player(player) => {
+                    let response = player.ui(ui, [size.x, size.y]);
+                    if let Some(error) = player.take_error() {
+                        return video_load_error(app, ui, &url, error.to_string());
+                    }
+                    response
+                }
+            };
 
             if video_rect_visible(ui, response.rect) {
-                app.video_players.record_visible(&url);
+                app.video_players.record_visible(&key);
             }
 
             // A preview click can expand the video, but clicks on the expanded
@@ -316,6 +439,15 @@ fn try_render_video(
             false
         }
     }
+}
+
+#[cfg(feature = "egui-video")]
+fn video_load_error(app: &GossipUi, ui: &mut Ui, url: &Url, failure: String) -> bool {
+    GLOBALS
+        .media
+        .set_has_failed(&url.to_unchecked_url(), failure.clone());
+    ui.colored_label(app.theme.notice_marker_text_color(), failure);
+    false
 }
 
 #[cfg(not(feature = "egui-video"))]
@@ -490,7 +622,7 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                     app.media_hide_list.insert(url.clone());
                     app.media_show_list.remove(&url);
                     #[cfg(feature = "egui-video")]
-                    app.video_players.suppress_for_pass(&url);
+                    app.suppress_video_for_pass(&url);
                     ui.ctx().request_repaint();
                 }
                 ui.add_space(SPACE);
@@ -559,7 +691,7 @@ fn add_media_menu(app: &mut GossipUi, ui: &mut Ui, url: Url, response: &Response
                         if expanded {
                             app.media_full_width_list.remove(&url);
                             #[cfg(feature = "egui-video")]
-                            app.video_players.suppress_for_pass(&url);
+                            app.suppress_video_for_pass(&url);
                             ui.ctx().request_repaint();
                         } else {
                             app.media_full_width_list.insert(url);
