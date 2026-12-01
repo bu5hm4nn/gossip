@@ -248,14 +248,21 @@ pub(super) fn render_hyperlink(
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     if !note.direct_message
         && matches!(app.page, Page::Feed(ref kind) if !matches!(kind, FeedKind::DmChat(_)))
-        && read_setting!(net_load_media)
-        && !read_setting!(offline)
+        && gossip_lib::Media::video_available()
     {
-        if let Ok(url) = url::Url::parse(link) {
+        if let Some(source) = url::Url::parse(link)
+            .ok()
+            .and_then(|url| egui_webview::shared_player::Source::youtube(&url))
+        {
             let id = ui.make_persistent_id(("youtube", note.event.id, _segment_index));
-            if app.youtube_player.show(ui, id, &url) {
-                return;
+            if ui.cursor().min.x > ui.max_rect().min.x {
+                ui.end_row();
             }
+            let row_height = ui.cursor().height();
+            app.web_videos.show_youtube(ui, id, source);
+            ui.end_row();
+            ui.set_row_height(row_height);
+            return;
         }
     }
 
@@ -285,7 +292,16 @@ pub(super) fn render_hyperlink(
             if mimetype.starts_with("image/") {
                 media::show_image(app, ui, nurl, privacy_issue, note.volatile, file_metadata);
             } else if mimetype.starts_with("video/") {
-                media::show_video(app, ui, nurl, privacy_issue, note.volatile, file_metadata);
+                let id = ui.make_persistent_id(("direct-video", note.event.id, _segment_index));
+                media::show_video(
+                    app,
+                    ui,
+                    id,
+                    nurl,
+                    privacy_issue,
+                    note.volatile,
+                    file_metadata,
+                );
             }
         } else {
             crate::ui::widgets::break_anywhere_hyperlink_to(ui, app, link, link);

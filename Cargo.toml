@@ -1,7 +1,7 @@
 [workspace]
 members = [
-  "egui-youtube",
-  "egui-youtube/examples/feed",
+  "egui-webview",
+  "egui-webview/examples/feed",
   "gossip-lib",
   "gossip-bin",
   "gossip-cache",

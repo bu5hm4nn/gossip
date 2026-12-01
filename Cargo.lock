@@ -1855,6 +1855,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-webview"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "eframe",
+ "egui",
+ "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
+ "raw-window-handle",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "url",
+ "wry",
+]
+
+[[package]]
+name = "egui-webview-demo"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui-webview",
+ "url",
+]
+
+[[package]]
 name = "egui-wgpu"
 version = "0.31.1"
 source = "git+https://github.com/mikedilger/egui?rev=20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78#20d9aaf91f3f792c53ce252fd8bc8cc4bdc51f78"
@@ -1891,35 +1924,6 @@ dependencies = [
  "web-time",
  "webbrowser",
  "winit",
-]
-
-[[package]]
-name = "egui-youtube"
-version = "0.1.0"
-dependencies = [
- "block2 0.6.2",
- "eframe",
- "egui",
- "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-web-kit",
- "raw-window-handle",
- "reqwest",
- "serde",
- "serde_json",
- "tracing",
- "url",
- "wry",
-]
-
-[[package]]
-name = "egui-youtube-demo"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui-youtube",
- "url",
 ]
 
 [[package]]
@@ -2654,8 +2658,8 @@ dependencies = [
  "eframe",
  "egui-file-dialog",
  "egui-video",
+ "egui-webview",
  "egui-winit",
- "egui-youtube",
  "egui_extras",
  "gossip-cache",
  "gossip-lib",

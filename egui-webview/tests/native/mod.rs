@@ -9,6 +9,10 @@ use serde::Deserialize;
 
 use super::*;
 
+mod reuse_mp4;
+#[cfg(feature = "shared-player")]
+mod shared_remote;
+
 const VIDEO: &str = "dQw4w9WgXcQ"; // Slot identity only; no YouTube requests.
 const INITIAL_WIDTH: f32 = 780.0;
 const RESIZED_WIDTH: f32 = 900.0;
@@ -262,13 +266,30 @@ impl eframe::App for Harness {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "shared-player")]
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--capture-controls")
+    {
+        return super::shared_player::run_capture_controls();
+    }
+    #[cfg(feature = "shared-player")]
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--shared-remote-mp4")
+    {
+        return shared_remote::run();
+    }
+    if std::env::args_os().skip(1).any(|arg| arg == "--reuse-mp4") {
+        return reuse_mp4::run();
+    }
     if !objc2::available!(macos = 12.0) {
         return Err("The pause/restore native test requires macOS 12 or later".into());
     }
     let passed = Rc::new(Cell::new(false));
     let report = passed.clone();
     eframe::run_native(
-        "egui-youtube native E2E (offline)",
+        "egui-webview native E2E (offline)",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             viewport: egui::ViewportBuilder::default().with_inner_size([INITIAL_WIDTH, HEIGHT]),

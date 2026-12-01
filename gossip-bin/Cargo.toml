@@ -53,7 +53,7 @@ usvg = "0.35"
 zeroize = { workspace = true }
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-egui-youtube = { path = "../egui-youtube" }
+egui-webview = { path = "../egui-webview", features = ["shared-player"] }
 
 [package.metadata.deb]
 section = "web"
