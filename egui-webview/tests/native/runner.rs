@@ -1,6 +1,6 @@
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    egui_youtube::run_native_e2e()
+    egui_webview::run_native_e2e()
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

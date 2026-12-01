@@ -7,6 +7,12 @@ mod player;
 #[cfg(all(feature = "native-e2e", target_os = "macos", target_arch = "aarch64"))]
 #[doc(hidden)]
 pub use player::run_native_e2e;
+#[cfg(all(
+    feature = "shared-player",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+pub use player::shared_player;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use player::YouTubePlayer;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

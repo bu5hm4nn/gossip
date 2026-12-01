@@ -102,7 +102,9 @@ pub use globals::{Globals, GLOBALS};
 pub mod manager;
 
 mod media;
-pub use media::{media_url_mimetype, Media, MediaLoadingResult};
+pub use media::{
+    media_url_mimetype, Media, MediaLoadingResult, PreparedVideo, VideoAcquisition, VideoRequest,
+};
 
 mod minion;
 

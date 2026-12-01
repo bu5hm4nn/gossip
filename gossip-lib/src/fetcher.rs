@@ -465,6 +465,13 @@ pub enum FetchResult {
 //
 // Grotty details below this line
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheMode {
+    PreferFresh,
+    Revalidate,
+    Bypass,
+}
+
 /// System that fetches HTTP resources
 #[derive(Debug, Default)]
 pub struct Fetcher {
@@ -500,41 +507,24 @@ impl Fetcher {
         // initialization error every time we use them
         *self.cache_dir.write().unwrap() = Profile::cache_dir(false)?;
 
-        // Create client
-        let connect_timeout =
-            std::time::Duration::new(GLOBALS.db().read_setting_fetcher_connect_timeout_sec(), 0);
-        let timeout = std::time::Duration::new(GLOBALS.db().read_setting_fetcher_timeout_sec(), 0);
-
-        *self.client.write().unwrap() = Some(
-            Client::builder()
-                .gzip(true)
-                .brotli(true)
-                .deflate(true)
-                .connect_timeout(connect_timeout)
-                .timeout(timeout)
-                .build()?,
-        );
-
+        *self.client.write().unwrap() = Some(Self::client_builder().build()?);
         Ok(())
     }
 
-    /// Resolve the effective HTTP URL for a video player without buffering the body.
-    /// The caller decides whether the video may start loading. Dropping the future cancels the probe.
-    pub async fn resolve_video_stream(url: &Url) -> Result<Url, Error> {
-        let mut runstate = GLOBALS.read_runstate.clone();
-        if !GLOBALS.db().read_setting_net_load_media()
-            || GLOBALS.db().read_setting_offline()
-            || runstate.borrow().going_offline()
-        {
-            return Err("Video streaming is disabled or offline".into());
-        }
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(
-                GLOBALS.db().read_setting_fetcher_connect_timeout_sec(),
-            ))
-            .timeout(Duration::from_secs(
-                GLOBALS.db().read_setting_fetcher_timeout_sec(),
-            ))
+    fn client_builder() -> reqwest::ClientBuilder {
+        let connect_timeout =
+            Duration::from_secs(GLOBALS.db().read_setting_fetcher_connect_timeout_sec());
+        let timeout = Duration::from_secs(GLOBALS.db().read_setting_fetcher_timeout_sec());
+        Client::builder()
+            .gzip(true)
+            .brotli(true)
+            .deflate(true)
+            .connect_timeout(connect_timeout)
+            .timeout(timeout)
+    }
+
+    fn video_client() -> Result<Client, reqwest::Error> {
+        Self::client_builder()
             .referer(false)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let next = attempt.url();
@@ -554,7 +544,14 @@ impl Fetcher {
                     attempt.follow()
                 }
             }))
-            .build()?;
+            .build()
+    }
+
+    /// Resolve the effective HTTP URL for a video player without buffering the body.
+    /// The caller decides whether the video may start loading. Dropping the future cancels the probe.
+    pub(crate) async fn resolve_video_stream(url: &Url) -> Result<Url, Error> {
+        let mut runstate = GLOBALS.read_runstate.clone();
+        let client = Self::video_client()?;
         let request = client.get(url.as_str());
         let request = if GLOBALS.db().read_setting_set_user_agent() {
             request.header("User-Agent", USER_AGENT)
@@ -573,7 +570,7 @@ impl Fetcher {
 
     /// Read a fresh persistent cache entry without starting or waiting for a download.
     /// Callers must skip this for volatile media or when they require hash verification.
-    pub async fn read_fresh_cached(&self, url: &Url) -> Option<Vec<u8>> {
+    pub(crate) async fn read_fresh_cached(&self, url: &Url) -> Option<Vec<u8>> {
         let path = Self::cache_file_in(&Profile::cache_dir(false).ok()?, url);
         self.read_fresh_cache_file(&path, Self::media_cache_max_age())
             .await
@@ -609,31 +606,59 @@ impl Fetcher {
         }
     }
 
-    // NOTE: this is only called from try_get() in one place where we are guaranteed
-    // that the `FetchState` is `FetchState::Starting`. So we don't have to check the
-    // fetch state.  We are the only process changing it, but we drop the lock often
-    // so that other processes can check on our progress.
     async fn process(&self, url: Url) {
-        let cache_file = self.cache_file(&url);
+        let cache = if self.url_data.get(&url).unwrap().use_cache {
+            CacheMode::PreferFresh
+        } else {
+            // Preserve the shared Fetcher's conditional-revalidation semantics.
+            CacheMode::Revalidate
+        };
+        let client = self.client.read().unwrap().clone().unwrap();
+        match self
+            .download(&client, &url, cache, |state| self.set_state(&url, state))
+            .await
+        {
+            Ok(bytes) => self.finish(&url, bytes),
+            Err(error) => self.failed(&url, error),
+        }
+    }
+
+    /// A video owns its download future so dropping playback intent cancels
+    /// queued or active I/O without altering other callers' shared URL records.
+    pub(crate) async fn download_video(
+        &self,
+        url: &Url,
+        use_cache: bool,
+    ) -> Result<Vec<u8>, String> {
+        self.init()
+            .map_err(|_| "Could not initialize the media fetcher".to_owned())?;
+        let client = Self::video_client()
+            .map_err(|_| "Could not initialize the media fetcher".to_owned())?;
+        let cache = if use_cache {
+            CacheMode::PreferFresh
+        } else {
+            CacheMode::Bypass
+        };
+        self.download(&client, url, cache, |_| {}).await
+    }
+
+    async fn download(
+        &self,
+        client: &Client,
+        url: &Url,
+        cache: CacheMode,
+        set_state: impl Fn(FetchState),
+    ) -> Result<Vec<u8>, String> {
+        let cache_file = self.cache_file(url);
         let etag_file = cache_file.with_extension("etag");
 
-        // Do not fetch if offline
+        // Independent transport safeguard for non-media Fetcher users as well.
         if GLOBALS.db().read_setting_offline() {
-            tracing::debug!("FETCH {url}: Failed: offline mode");
-            self.failed(&url, "Offline".to_string());
-            return;
+            return Err("Offline".to_owned());
         }
 
-        // Possibly check the cache
-        let use_cache = {
-            let mut refmut = self.url_data.get_mut(&url).unwrap();
-            let use_cache = refmut.value().use_cache;
-            if use_cache {
-                refmut.value_mut().state = FetchState::CheckingCache;
-            }
-            use_cache
-        };
-        if use_cache {
+        if cache == CacheMode::PreferFresh {
+            set_state(FetchState::CheckingCache);
             if let Ok(md) = tokio::fs::metadata(cache_file.as_path()).await {
                 if md.len() == 0 {
                     // Remove the file and it's etag
@@ -642,11 +667,10 @@ impl Fetcher {
                     // falls through to fetching
                 } else {
                     if self.cache_is_fresh(&md, Self::media_cache_max_age()) {
-                        self.set_state(&url, FetchState::LoadingFromCache);
+                        set_state(FetchState::LoadingFromCache);
                         match tokio::fs::read(cache_file.as_path()).await {
                             Ok(bytes) => {
-                                self.finish(&url, bytes);
-                                return;
+                                return Ok(bytes);
                             }
                             Err(_) => {
                                 // Remove the file and it's etag
@@ -661,22 +685,25 @@ impl Fetcher {
         }
 
         // Get the ETAG if available
-        let mut etag: Option<Vec<u8>> = match tokio::fs::read(etag_file.as_path()).await {
-            Ok(contents) => {
-                // etag is only valid if the contents file is present
-                if matches!(tokio::fs::try_exists(cache_file.as_path()).await, Ok(true)) {
-                    Some(contents)
-                } else {
-                    None
+        let mut etag = if cache != CacheMode::Bypass {
+            match tokio::fs::read(etag_file.as_path()).await {
+                Ok(contents) => {
+                    // etag is only valid if the contents file is present
+                    if matches!(tokio::fs::try_exists(cache_file.as_path()).await, Ok(true)) {
+                        Some(contents)
+                    } else {
+                        None
+                    }
                 }
+                Err(_) => None,
             }
-            Err(_) => None,
+        } else {
+            None
         };
 
         // Get the host
-        let Some(host) = self.host(&url) else {
-            self.failed(&url, "Invalid Host".to_string());
-            return;
+        let Some(host) = self.host(url) else {
+            return Err("Invalid Host".to_owned());
         };
 
         let low_exclusion = GLOBALS
@@ -691,17 +718,13 @@ impl Fetcher {
 
         loop {
             // Moved to Queued
-            self.set_state(&url, FetchState::Queued);
+            set_state(FetchState::Queued);
 
             let semaphore = self.acquire_host(host.as_str()).await;
             let _permit = semaphore.acquire().await.unwrap();
 
             // Move to Fetching
-            self.set_state(&url, FetchState::Fetching);
-
-            // Get the client
-            // (Client is internally an Arc so we can just clone it)
-            let client = self.client.read().unwrap().clone().unwrap();
+            set_state(FetchState::Fetching);
 
             // Build the request
             let mut req = client.get(url.as_str());
@@ -716,18 +739,14 @@ impl Fetcher {
             let mut read_runstate = GLOBALS.read_runstate.clone();
             read_runstate.mark_unchanged();
             if read_runstate.borrow().going_offline() {
-                tracing::debug!("FETCH {url}: Failed: going offline");
-                self.failed(&url, "Going Offline".to_string());
-                return;
+                return Err("Going Offline".to_owned());
             }
 
             let maybe_response: Result<reqwest::Response, reqwest::Error>;
             tokio::select! {
                 r = req.send() => maybe_response = r,
                 _ = read_runstate.wait_for(|runstate| runstate.going_offline()) => {
-                    tracing::debug!("FETCH {url}: Failed: going offline");
-                    self.failed(&url, "Going Offline".to_string());
-                    return;
+                    return Err("Going Offline".to_owned());
                 },
             }
 
@@ -735,28 +754,23 @@ impl Fetcher {
             let response = match maybe_response {
                 Ok(r) => r,
                 Err(e) => {
+                    let e = e.without_url();
                     if e.is_builder() {
-                        self.failed(&url, format!("Builder error: {e}"));
-                        return;
+                        return Err(format!("Builder error: {e}"));
                     } else if e.is_timeout() {
                         // Sinbin and try again later
-                        self.sinbin(&url, Duration::from_secs(med_exclusion));
+                        self.sinbin(url, Duration::from_secs(med_exclusion));
                         continue;
                     } else if e.is_request() {
-                        self.failed(&url, format!("Request error: {e}"));
-                        return;
+                        return Err(format!("Request error: {e}"));
                     } else if e.is_connect() {
-                        self.failed(&url, format!("Connect error: {e}"));
-                        return;
+                        return Err(format!("Connect error: {e}"));
                     } else if e.is_body() {
-                        self.failed(&url, format!("Body error: {e}"));
-                        return;
+                        return Err(format!("Body error: {e}"));
                     } else if e.is_decode() {
-                        self.failed(&url, format!("Decode error: {e}"));
-                        return;
+                        return Err(format!("Decode error: {e}"));
                     } else {
-                        self.failed(&url, format!("Error: {e}"));
-                        return;
+                        return Err(format!("Error: {e}"));
                     }
                 }
             };
@@ -765,10 +779,10 @@ impl Fetcher {
             let status = response.status();
             if status.is_informational() {
                 // Sinbin and try again later
-                self.sinbin(&url, Duration::from_secs(med_exclusion));
+                self.sinbin(url, Duration::from_secs(med_exclusion));
                 continue;
             } else if status.is_redirection() {
-                if status == StatusCode::NOT_MODIFIED {
+                if status == StatusCode::NOT_MODIFIED && etag.is_some() {
                     // Touch the file to freshen it
                     // There is no good async way to do this that I have found.
                     let _ =
@@ -777,8 +791,7 @@ impl Fetcher {
                     // Read from the file
                     match tokio::fs::read(cache_file.as_path()).await {
                         Ok(bytes) => {
-                            self.finish(&url, bytes);
-                            return;
+                            return Ok(bytes);
                         }
                         Err(_) => {
                             // Remove the file and it's etag
@@ -792,63 +805,56 @@ impl Fetcher {
                     }
                 } else {
                     // Our client follows up to 10 redirects. This is a failure.
-                    self.failed(&url, "Redirected more than 10 times.".to_string());
-                    return;
+                    return Err("Redirected more than 10 times.".to_owned());
                 }
             } else if status.is_server_error() {
                 // Sinbin the server long-time, and fail this particular one (we aren't
                 // going to wait for the default 6 minutes to try again).
                 // Instead TODO:  Let the user manually try again with a button click.
-                self.sinbin(&url, Duration::from_secs(high_exclusion));
-                self.failed(&url, format!("Server failed twice: {}", status));
-                return;
+                self.sinbin(url, Duration::from_secs(high_exclusion));
+                return Err(format!("Server failed twice: {}", status));
             } else if status == StatusCode::REQUEST_TIMEOUT {
-                self.sinbin(&url, Duration::from_secs(low_exclusion));
+                self.sinbin(url, Duration::from_secs(low_exclusion));
                 continue;
             } else if status == StatusCode::TOO_MANY_REQUESTS {
-                self.sinbin(&url, Duration::from_secs(med_exclusion));
+                self.sinbin(url, Duration::from_secs(med_exclusion));
                 continue;
             } else if !status.is_success() {
-                self.failed(&url, format!("{}", status));
-                return;
+                return Err(format!("{}", status));
             }
 
-            let maybe_etag = response
-                .headers()
-                .get(ETAG)
-                .map(|e| e.as_bytes().to_owned());
+            let maybe_etag = response.headers().get(ETAG).cloned();
 
             // Convert to bytes
-            let maybe_bytes = response.bytes().await;
+            let maybe_bytes = tokio::select! {
+                biased;
+                _ = read_runstate.wait_for(|state| state.going_offline()) => {
+                    return Err("Going Offline".to_owned());
+                }
+                bytes = response.bytes() => bytes,
+            };
             let bytes = match maybe_bytes {
                 Ok(bytes) => bytes,
                 Err(e) => {
-                    self.failed(&url, format!("Response bytes: {e}"));
-                    return;
+                    return Err(format!("Response bytes: {}", e.without_url()));
                 }
             };
 
             // Do not accept zero-length files, and don't try again
             if bytes.is_empty() {
-                self.failed(&url, "Zero length file".to_owned());
-                return;
+                return Err("Zero length file".to_owned());
             }
 
             GLOBALS.bytes_read.fetch_add(bytes.len(), Ordering::Relaxed);
 
-            // Write to the cache file
-            // ignore any error in caching
-            let _ = tokio::fs::write(cache_file.as_path(), &bytes).await;
-
-            // Make available
-            self.finish(&url, bytes.to_vec());
-
-            // If there was an etag, save it
-            if let Some(etag) = maybe_etag {
-                let _ = tokio::fs::write(etag_file.as_path(), etag).await;
+            if cache != CacheMode::Bypass {
+                // Cache only complete downloads and never persist volatile media.
+                let _ = tokio::fs::write(cache_file.as_path(), &bytes).await;
+                if let Some(etag) = maybe_etag {
+                    let _ = tokio::fs::write(etag_file.as_path(), etag.as_bytes()).await;
+                }
             }
-
-            return;
+            return Ok(bytes.to_vec());
         }
     }
 
@@ -866,7 +872,7 @@ impl Fetcher {
     }
 
     fn finish(&self, url: &Url, bytes: Vec<u8>) {
-        tracing::debug!(target: "fetcher", "FETCHER DEBUG: {} is ready", url);
+        tracing::debug!(target: "fetcher", "Fetch is ready");
         if let Some(mut refmut) = self.url_data.get_mut(url) {
             refmut.value_mut().bytes = Some(bytes);
             refmut.value_mut().state = FetchState::Ready;

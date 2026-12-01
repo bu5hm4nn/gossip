@@ -48,6 +48,8 @@ mod settings;
 mod theme;
 #[cfg(feature = "egui-video")]
 mod video_playback;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod web_videos;
 mod widgets;
 mod wizard;
 mod you;
@@ -82,7 +84,7 @@ use nostr_types::{
     EventKind, FileMetadata, Id, Metadata, MilliSatoshi, Profile, PublicKey, UncheckedUrl, Url,
 };
 #[cfg(feature = "egui-video")]
-use video_playback::{VideoEntry, VideoKey, VideoSource};
+use video_playback::{VideoEntry, VideoKey};
 use widgets::ModalEntry;
 
 use std::collections::{HashMap, HashSet};
@@ -436,7 +438,9 @@ struct GossipUi {
     #[cfg(feature = "egui-video")]
     video_players: video_playback::VideoPlayers<VideoKey, VideoEntry>,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    youtube_player: egui_youtube::YouTubePlayer,
+    web_videos: web_videos::WebVideos,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "egui-video"))]
+    legacy_direct_video: bool,
     #[cfg(feature = "egui-video")]
     video_context: Option<VideoContext>,
     // Retain intrinsic dimensions after an offscreen player is released.
@@ -750,12 +754,9 @@ impl GossipUi {
             #[cfg(feature = "egui-video")]
             video_players: video_playback::VideoPlayers::default(),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            youtube_player: {
-                let mut player = egui_youtube::YouTubePlayer::new("com.mikedilger.gossip")
-                    .expect("valid Gossip bundle identifier");
-                player.set_scroll_passthrough(true);
-                player
-            },
+            web_videos: web_videos::WebVideos::new(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "egui-video"))]
+            legacy_direct_video: std::env::var_os("GOSSIP_LEGACY_DIRECT_VIDEO").is_some(),
             #[cfg(feature = "egui-video")]
             video_sizes: HashMap::new(),
             #[cfg(feature = "egui-video")]
@@ -944,7 +945,7 @@ impl GossipUi {
             #[cfg(feature = "egui-video")]
             self.video_players.leave_view();
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            self.youtube_player.close();
+            self.web_videos.close_page();
             self.page = page;
             // Render destination videos on a fresh pass, not in the old view's render stack.
             ctx.request_repaint();
@@ -1807,79 +1808,7 @@ impl GossipUi {
 
     #[cfg(feature = "egui-video")]
     fn suppress_video_for_pass(&mut self, url: &Url) {
-        for source in [VideoSource::Download, VideoSource::Http] {
-            self.video_players.suppress_for_pass(&(url.clone(), source));
-        }
-    }
-
-    #[cfg(feature = "egui-video")]
-    fn http_video_allowed() -> bool {
-        read_setting!(net_load_media_prefer_streaming)
-            && read_setting!(net_load_media)
-            && !read_setting!(offline)
-            && !GLOBALS.read_runstate.borrow().going_offline()
-    }
-
-    #[cfg(feature = "egui-video")]
-    fn ensure_video_player(
-        &mut self,
-        key: &VideoKey,
-        volatile: bool,
-        file_metadata: Option<&FileMetadata>,
-    ) -> MediaLoadingResult<()> {
-        let (url, source) = key;
-        let Some(video) = &self.video_context else {
-            return MediaLoadingResult::Disabled;
-        };
-
-        // Do not keep retrying if failed.
-        let unchecked_url = url.to_unchecked_url();
-        if let Some(failure) = GLOBALS.media.has_failed(&unchecked_url) {
-            return MediaLoadingResult::Failed(failure);
-        }
-        if self.video_players.get_mut(key).is_some() {
-            return MediaLoadingResult::Ready(());
-        }
-
-        if *source == VideoSource::Http {
-            self.video_players
-                .insert(key.clone(), VideoEntry::WaitingForVisibility);
-            return MediaLoadingResult::Ready(());
-        }
-        match Self::open_downloaded_video(video, url, volatile, file_metadata) {
-            MediaLoadingResult::Ready(player) => {
-                self.video_players
-                    .insert(key.clone(), VideoEntry::Player(player));
-                MediaLoadingResult::Ready(())
-            }
-            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
-            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
-            MediaLoadingResult::Failed(error) => MediaLoadingResult::Failed(error),
-        }
-    }
-
-    #[cfg(feature = "egui-video")]
-    fn open_downloaded_video(
-        video: &VideoContext,
-        url: &Url,
-        volatile: bool,
-        file_metadata: Option<&FileMetadata>,
-    ) -> MediaLoadingResult<egui_video::EmbeddedPlayer> {
-        match GLOBALS.media.get_data(url, volatile, file_metadata) {
-            MediaLoadingResult::Ready(bytes) => match video.from_bytes(&bytes) {
-                Ok(player) => MediaLoadingResult::Ready(player),
-                Err(error) => {
-                    let failure = error.to_string();
-                    GLOBALS
-                        .media
-                        .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                    MediaLoadingResult::Failed(failure)
-                }
-            },
-            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
-            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
-            MediaLoadingResult::Failed(error) => MediaLoadingResult::Failed(error),
-        }
+        self.video_players.suppress_where(|key| key.url() == url);
     }
 
     pub fn show_qr(&mut self, ui: &mut Ui, key: &str) {
@@ -2266,20 +2195,18 @@ impl eframe::App for GossipUi {
             self.video_players.begin_pass();
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        self.youtube_player.begin_pass();
+        self.web_videos.begin_pass();
         self.update_ui(ctx, frame);
         // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
         #[cfg(feature = "egui-video")]
         {
             self.video_players.finish_pass();
             // Settings or runstate may change after a player was rendered this pass.
-            if !Self::http_video_allowed() {
-                self.video_players
-                    .stop_where(|(_, source)| *source == VideoSource::Http);
-            }
+            self.video_players
+                .stop_where(|_, entry| !entry.acquisition.is_allowed());
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        self.youtube_player.finish_pass(ctx, frame);
+        self.web_videos.finish_pass(ctx, frame);
     }
 }
 

@@ -17,11 +17,20 @@ use wry::{
 use crate::preview::{Previews, YouTubeMetadata};
 use crate::scroll::ScrollMonitor;
 
+// The opt-in harness exercises private placement and lifecycle hooks.
 #[cfg(feature = "native-e2e")]
-#[path = "native_e2e.rs"]
+#[path = "../tests/native/mod.rs"]
 mod native_e2e;
 #[cfg(feature = "native-e2e")]
 pub use native_e2e::run as run_native_e2e;
+
+#[cfg(feature = "shared-player")]
+#[path = "shared_player.rs"]
+pub mod shared_player;
+
+#[cfg(feature = "webview-snapshot")]
+#[path = "snapshot.rs"]
+mod snapshot;
 
 const EMBED_HOST: &str = "www.youtube.com";
 const MIN_PLAYER_SIZE: f32 = 200.0;

@@ -22,15 +22,19 @@ With [scoop](https://scoop.sh/) on **Microsoft Windows**: `scoop install extras/
 
 ## Building from Source
 
-With the `egui-video` feature on Apple Silicon macOS, enabling Fetch Media and
-Prefer Streaming lets Gossip try streaming recognized HTTP(S) video links. The
-usual online, visibility, and privacy rules apply. Gossip reuses a fresh cached
-copy if available for non-volatile media. Otherwise a small range request resolves
-redirects in advance. Nothing plays until you press Play. If preparation or
-stream startup fails, Gossip tries downloading once. If you already pressed Play,
-playback starts when the download is ready. Downloading doesn't add codec support.
-Videos with a declared SHA-256 hash still download and verify before playing;
-other backends retain download-based playback.
+On Apple Silicon macOS, direct video and YouTube share one inline WebKit view.
+Direct video requests start only when you press Play on a visible video; media
+privacy and offline settings still apply. With **Prefer Streaming** enabled,
+Gossip uses a fresh cached copy of eligible non-volatile videos if available.
+Otherwise it resolves the HTTPS media URL with a range request before WebKit
+can stream from that origin. If the probe or playback startup fails, Gossip
+tries a download and plays a private local copy. Videos declaring a SHA-256
+checksum are never probed or streamed: Gossip verifies the bytes before playback.
+
+To compare the previous direct video renderer, build with `egui-video` and set
+`GOSSIP_LEGACY_DIRECT_VIDEO=1`. It uses the same acquisition policy, streaming
+progressive HTTP(S) only when supported by the renderer. Other platforms keep their
+existing renderer. Downloading a video does not add codec support.
 
 ### Step 0 - Possible Reset of Master Branch
 
@@ -140,7 +144,11 @@ There are so many of these (172) that it becomes a real pain to add them all. Bu
 
 ### Video Playback
 
-On Apple Silicon macOS, video uses AVFoundation and does not require SDL2 or FFmpeg. With a compatible wgpu/Metal renderer it can import Metal textures directly. On Linux, Windows, and Intel macOS, video uses bundled SDL2 and requires FFmpeg 9 development libraries.
+Apple Silicon macOS uses WebKit for direct video by default. The optional
+`egui-video` renderer uses AVFoundation there and does not require SDL2 or
+FFmpeg. With a compatible wgpu/Metal renderer it can import Metal textures
+directly. On Linux, Windows, and Intel macOS, `egui-video` uses bundled SDL2
+and requires FFmpeg 9 development libraries.
 
 Compile with
 
