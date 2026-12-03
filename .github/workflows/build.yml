@@ -82,7 +82,7 @@ jobs:
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
         replica: ${{ fromJSON(needs.plan.outputs.replicas) }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-15","macos-intel":"macos-15-intel","windows":"windows-2025","windows-arm64":"windows-11-arm"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-26","macos-intel":"macos-15-intel","windows":"windows-2025","windows-arm64":"windows-11-arm"}')[matrix.platform] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
