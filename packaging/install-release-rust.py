@@ -14,7 +14,13 @@ from urllib.request import urlopen
 VERSION = "1.100.1"
 DIST = "https://static.rust-lang.org"
 MANIFEST_SHA256 = "5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273"
-TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc")
+TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+)
 COMPONENTS = ("cargo", "rustc", "rust-std")
 
 
@@ -57,11 +63,13 @@ def install(target, home):
         env = os.environ.copy()
         env.pop("RUSTUP_TOOLCHAIN", None)
         env.update(RUSTUP_HOME=str(home), RUSTUP_DIST_SERVER=mirror.as_uri())
-        subprocess.run(
-            ["rustup", "toolchain", "install", f"{VERSION}-{target}", "--profile", "minimal", "--no-self-update"],
-            env=env,
-            check=True,
-        )
+        command = ["rustup", "toolchain", "install", f"{VERSION}-{target}", "--profile", "minimal", "--no-self-update"]
+        # x64 tools may run under Rosetta or Windows on ARM emulation.
+        if target in ("x86_64-apple-darwin", "x86_64-pc-windows-msvc"):
+            command.append("--force-non-host")
+        # Callers use stdout as the verified toolchain path; rustup also writes
+        # its installation summary to stdout.
+        subprocess.run(command, env=env, check=True, stdout=2)
     print(home / "toolchains" / f"{VERSION}-{target}" / "bin")
 
 

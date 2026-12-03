@@ -9,8 +9,8 @@ The separate [CI workflow](../.github/workflows/ci.yml) runs Linux Clippy when a
 | Target | Recipe and selected build inputs | Comparison gate |
 | --- | --- | --- |
 | Debian amd64 | [Docker recipe](../packaging/debian/Dockerfile) with an image digest, Debian package snapshots, checksum-pinned `cargo-deb`, Rust 1.100.1, and locked Cargo dependencies. Fetch separately, then compile offline from a `git archive` of the selected commit. | The complete `.deb` must match byte for byte. |
-| Apple Silicon macOS | [DMG recipe](../packaging/macos/build_macos.sh) with Rust 1.100.1 and an exact Xcode build on the hosted macOS runner. | Relative paths, permissions, and file hashes inside `Gossip.app` must match before release signing and notarization. `hdiutil` output is not compared for reproducibility. |
-| Windows x86-64 | [MSI recipe](../packaging/windows/build_msi.ps1) with Rust 1.100.1 and WiX 7.0.1. The runner supplies MSVC, the Windows SDK, and .NET; its image can change over time. | The executable before Authenticode signing must match. The MSI itself is not compared for reproducibility. |
+| Apple Silicon and Intel macOS | [DMG recipe](../packaging/macos/build_macos.sh) with Rust 1.100.1 and an exact Xcode build on each native hosted runner. Intel runtime behavior is untested. | Relative paths, permissions, and file hashes inside `Gossip.app` must match per architecture before release signing and notarization. `hdiutil` output is not compared for reproducibility. |
+| Windows x64 and ARM64 | [MSI recipe](../packaging/windows/build_msi.ps1) with Rust 1.100.1, WiX 7.0.1, MSVC 14.44, and SDK 10.0.26100.0. ARM64 also needs `clang`. Each architecture has its own native runner and MSI. | The executable before Authenticode signing must match for each architecture. The MSI itself is not compared for reproducibility. |
 
 The job records build inputs and uses the source commit timestamp as `SOURCE_DATE_EPOCH`. It fails on a mismatch and retains both candidates for comparison. If hashes diverge, look for embedded paths, timestamps, toolchain drift, or package metadata before considering a release. Expanding the gate to cover the entire MSI and DMG would require controlling their generated metadata as well. A runner label is not an immutable image.
 
@@ -23,9 +23,9 @@ For Gossip, the first milestone is byte-identical pre-signing payloads from the 
 ### Rebuild and attest to one platform
 
 1. Verify the release tag and check it out into a fresh checkout. Set `SOURCE_DATE_EPOCH` from `git show -s --format=%ct HEAD` and `GOSSIP_BUILD_COMMIT` from `git rev-parse HEAD`. The Debian wrapper sets these itself.
-2. Run the public recipe for your target without reusing build outputs. The native recipes require Python 3.11+ and rustup; they provision the verified Rust release. On macOS, point `DEVELOPER_DIR` at Xcode 26.3 (17C529, macOS SDK 26.2) and run `bash packaging/macos/build_macos.sh "$PWD/dist"`. On Debian amd64 run `bash packaging/debian/deb.sh "$PWD/dist"`, then `(cd dist && sha256sum -- *.deb > payload.sha256)`. On Windows use the x64 MSVC developer environment, WiX 7.0.1, and PowerShell 7 (`./packaging/windows/build_msi.ps1 -OutputDirectory dist`). Follow the [runbook](../packaging/RELEASE.md) for the WiX terms.
+2. Run the public recipe for your target without reusing build outputs. The native recipes require Python 3.11+ and rustup; they provision the verified Rust release. On macOS, point `DEVELOPER_DIR` at Xcode 26.3 (17C529, macOS SDK 26.2) and run `bash packaging/macos/build_macos.sh "$PWD/dist"`. On Debian amd64 run `bash packaging/debian/deb.sh "$PWD/dist"`, then `(cd dist && sha256sum -- *.deb > payload.sha256)`. On Windows use Visual Studio 2022 Build Tools with the toolset for your target, WiX 7.0.1, and PowerShell 7. Run `./packaging/windows/build_msi.ps1 -Architecture x64 -OutputDirectory dist-x64` or substitute `arm64` and `dist-arm64`. Follow the [runbook](../packaging/RELEASE.md) for the WiX terms.
 3. Obtain the candidate receipts and build input logs from the extracted `verified-release` Actions artifact or the draft release. Compare toolchain inputs; on Windows match the MSVC/SDK reported by the candidate first. Never use a macOS smoke build with an alternate SDK as release evidence.
-4. For example, on macOS create and sign the attestation below. Use `linux` or `windows` instead for those targets. The helper rejects a different source commit or nonmatching receipt; it cannot prove you actually compiled it. Submit the statement, detached signature and your public key fingerprint through the release's announced attestation channel once one is available. Each builder submits and signs their own record.
+4. For example, on macOS create and sign the attestation below. Use `linux`, `macos-intel`, `windows` (x64), or `windows-arm64` instead for those targets. The helper rejects a different source commit or nonmatching receipt; it cannot prove you actually compiled it. Submit the statement, detached signature and your public key fingerprint through the release's announced attestation channel once one is available. Each builder submits and signs their own record.
 
 ```sh
 python3 packaging/attest-build.py "$(git rev-parse HEAD)" macos \
@@ -45,7 +45,7 @@ Signing credentials never enter the build jobs. Final signed or notarized artifa
 
 ## Remaining release checks
 
-- Confirm that the `.deb` also matches a build outside Actions. AppImage, Flatpak, and Intel macOS have separate packaging recipes and are outside the automated comparison gate.
+- Confirm that the `.deb` also matches a build outside Actions. AppImage and Flatpak have separate packaging recipes and are outside the automated comparison gate.
 - For VIDEO-03, inspect the target-specific Cargo dependency graph and the mounted Apple Silicon DMG for FFmpeg/libav and SDL2. `otool -L` alone cannot detect static linkage. Smoke-test direct video and confirm playback stops when leaving the feed.
 - For native pre-signing comparisons outside Actions, pin and verify the linker/SDK as well as Rust, and normalize embedded checkout paths as needed. The Windows runner image is recorded, not pinned by digest.
 

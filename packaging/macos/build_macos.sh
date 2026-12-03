@@ -22,7 +22,13 @@ if [[ "$xcode_version" != $'Xcode 26.3\nBuild version 17C529' || "$sdk_version" 
     fi
     printf 'Using a non-release Xcode/SDK for a local smoke test.\n' >&2
 fi
-rust_bin=$(python3 packaging/install-release-rust.py aarch64-apple-darwin "$stage/rustup")
+arch=$(uname -m)
+case "$arch" in
+    arm64) rust_target=aarch64-apple-darwin ;;
+    x86_64) rust_target=x86_64-apple-darwin ;;
+    *) printf 'Unsupported macOS architecture: %s\n' "$arch" >&2; exit 1 ;;
+esac
+rust_bin=$(python3 packaging/install-release-rust.py "$rust_target" "$stage/rustup")
 export PATH="$rust_bin:$PATH"
 {
     rustc -vV
@@ -39,7 +45,9 @@ export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' --cfg tokio_unst
     "--remap-path-prefix=$root=/gossip" "--remap-path-prefix=$cargo_home=/cargo")"
 export CC_SHELL_ESCAPED_FLAGS=1
 export CFLAGS="-ffile-prefix-map=\"$root\"=/gossip -ffile-prefix-map=\"$cargo_home\"=/cargo"
-cargo build --locked --release -p gossip --features lang-cjk
+cargo build --locked --release -p gossip --features lang-cjk --target "$rust_target" --target-dir target
+binary="target/$rust_target/release/gossip"
+[[ "$(lipo -archs "$binary")" == "$arch" ]] || { printf 'Unexpected architecture in %s\n' "$binary" >&2; exit 1; }
 
 version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml)
 bundle_version=${version%%-*}
@@ -50,7 +58,7 @@ esac
 app_stage="$stage/image"
 app="$app_stage/Gossip.app/Contents"
 install -d "$app/MacOS" "$app/Resources"
-install -m 755 target/release/gossip "$app/MacOS/gossip-bin"
+install -m 755 "$binary" "$app/MacOS/gossip-bin"
 install -m 755 packaging/macos/macos_launch.sh "$app/MacOS/Gossip"
 install -m 644 logo/gossip.png logo/gossip.svg "$app/Resources"
 sed "s/__VERSION__/$bundle_version/g" packaging/macos/Info.plist > "$app/Info.plist"
@@ -73,5 +81,5 @@ plutil -lint "$app/Info.plist"
 # Leave room for filesystem metadata rather than relying on hdiutil's estimate.
 size_kib=$(du -skA "$app_stage" | cut -f1)
 image_size="$((size_kib / 1024 + 32))m"
-hdiutil create "$output/gossip-$version-Darwin-$(uname -m).dmg" \
+hdiutil create "$output/gossip-$version-Darwin-$arch.dmg" \
     -srcfolder "$app_stage" -size "$image_size" -fs HFS+ -format UDZO -ov

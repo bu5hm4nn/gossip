@@ -9,7 +9,9 @@ import re
 SCOPES = {
     "linux": "amd64 Debian package bytes",
     "macos": "Apple Silicon Gossip.app paths, modes, and file bytes before release signing",
+    "macos-intel": "Intel macOS Gossip.app paths, modes, and file bytes before release signing",
     "windows": "Windows x64 gossip.exe bytes before release signing",
+    "windows-arm64": "Windows ARM64 gossip.exe bytes before release signing",
 }
 
 
