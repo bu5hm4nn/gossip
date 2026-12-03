@@ -22,6 +22,20 @@ With [scoop](https://scoop.sh/) on **Microsoft Windows**: `scoop install extras/
 
 ## Building from Source
 
+On Apple Silicon macOS, direct video and YouTube share one inline WebKit view.
+Direct video requests start only when you press Play on a visible video; media
+privacy and offline settings still apply. With **Prefer Streaming** enabled,
+Gossip uses a fresh cached copy of eligible non-volatile videos if available.
+Otherwise it resolves the HTTPS media URL with a range request before WebKit
+can stream from that origin. If the probe or playback startup fails, Gossip
+tries a download and plays a private local copy. Videos declaring a SHA-256
+checksum are never probed or streamed: Gossip verifies the bytes before playback.
+
+To compare the previous direct video renderer, build with `egui-video` and set
+`GOSSIP_LEGACY_DIRECT_VIDEO=1`. It uses the same acquisition policy, streaming
+progressive HTTP(S) only when supported by the renderer. Other platforms keep their
+existing renderer. Downloading a video does not add codec support.
+
 ### Step 0 - Possible Reset of Master Branch
 
 If when you pull gossip it doesn't pull cleanly, I may have done a rare force-push. Run these commands to reset your master branch:
@@ -44,7 +58,7 @@ Most dependencies are probably already installed in your base operating system. 
 - pkg-config (debian: "pkg-config")
 - openssl (debian: "libssl-dev") (this is only needed if not compiling with feature "rustls-tls")
 - fontconfig (debian: "libfontconfig1-dev")
-- ffmpeg support (debian: libavutil-dev libavformat-dev libavfilter-dev libavdevice-dev libxext-dev libclang-dev)  (this is only needed if compiling with feature "video-ffmpeg")
+- ffmpeg support (debian: libavutil-dev libavformat-dev libavfilter-dev libavdevice-dev libxext-dev libclang-dev)  (this is only needed if compiling with feature "egui-video")
 
 #### macOS
 
@@ -53,7 +67,7 @@ b. Install homebrew if you don't have it yet <https://brew.sh/>
 c. Install these dependencies:
 
 ```bash
-brew install cmake sdl2 pkg-config ffmpeg
+brew install cmake pkg-config
 ```
 
 ### Step 3 - Clone this Repository
@@ -76,7 +90,7 @@ This binary should be portable to similar systems with similar hardware and oper
 If you want a binary optimized for your exact processor with the newest CPU features enabled, and all gossip features enabled, do something more like this (for exact features to use, see the next section):
 
 ````bash
-RUSTFLAGS="-C target-cpu=native --cfg tokio_unstable" cargo build --features=lang-cjk,video-ffmpeg --release
+RUSTFLAGS="-C target-cpu=native --cfg tokio_unstable" cargo build --features=lang-cjk,egui-video --release
 ````
 
 Everything gossip needs (fonts, icons) is baked into this executable. It doesn't need to find assets. So you can move the "gossip" binary and run it from anywhere.
@@ -130,12 +144,16 @@ There are so many of these (172) that it becomes a real pain to add them all. Bu
 
 ### Video Playback
 
-You will need to install sdl2 (follow the instructions in the [readme](https://github.com/Rust-SDL2/rust-sdl2/)) and ffmpeg on your system.
+Apple Silicon macOS uses WebKit for direct video by default. The optional
+`egui-video` renderer uses AVFoundation there and does not require SDL2 or
+FFmpeg. With a compatible wgpu/Metal renderer it can import Metal textures
+directly. On Linux, Windows, and Intel macOS, `egui-video` uses bundled SDL2
+and requires FFmpeg 9 development libraries.
 
 Compile with
 
 ````
-  --features=video-ffmpeg
+  --features=egui-video
 ````
 
 ## Configuration

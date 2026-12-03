@@ -9,6 +9,9 @@ use nostr_types::{FileMetadata, UncheckedUrl, Url};
 use std::fmt;
 use std::sync::atomic::Ordering;
 
+mod video;
+pub use video::{PreparedVideo, VideoAcquisition, VideoRequest};
+
 pub enum MediaLoadingResult<T> {
     Disabled,
     Loading,
@@ -162,44 +165,33 @@ impl Media {
     ///
     /// FIXME: this API doesn't serve async clients well.
     ///
-    /// DO NOT CALL FROM LIB, ONLY FROM UI
     pub fn get_data(
         &self,
         url: &Url,
         volatile: bool,
         file_metadata: Option<&FileMetadata>,
     ) -> MediaLoadingResult<Vec<u8>> {
+        let sha256 = file_metadata.and_then(|metadata| metadata.x.as_deref());
         // If it failed before, error out now
         if let Some(s) = self.failed_media.get(&url.to_unchecked_url()) {
             return MediaLoadingResult::Failed(s.to_string());
         }
 
         // Do not fetch if disabled
-        if !GLOBALS.db().read_setting_load_media() {
+        if !GLOBALS.db().read_setting_net_load_media() {
             return MediaLoadingResult::Disabled;
         }
 
         let use_cache = !volatile;
         match GLOBALS.fetcher.try_get(url.clone(), use_cache) {
             Ok(FetchResult::Processing(_)) => MediaLoadingResult::Loading,
-            Ok(FetchResult::Ready(bytes)) => {
-                // Verify metadata hash
-                if let Some(file_metadata) = &file_metadata {
-                    if let Some(x) = &file_metadata.x {
-                        use sha2::{Digest, Sha256};
-                        let mut hasher = Sha256::new();
-                        hasher.update(&bytes);
-                        let sha256hash = hasher.finalize();
-                        let hash_str = hex::encode(sha256hash);
-                        if hash_str != *x {
-                            let error = "Hash Mismatch".to_string();
-                            self.set_has_failed(&url.to_unchecked_url(), error.clone());
-                            return MediaLoadingResult::Failed(error);
-                        }
-                    }
+            Ok(FetchResult::Ready(bytes)) => match verify_download(bytes, sha256) {
+                Ok(bytes) => MediaLoadingResult::Ready(bytes),
+                Err(error) => {
+                    self.set_has_failed(&url.to_unchecked_url(), error.to_owned());
+                    MediaLoadingResult::Failed(error.to_owned())
                 }
-                MediaLoadingResult::Ready(bytes)
-            }
+            },
             Ok(FetchResult::Taken) => {
                 let error = "Already taken (internal bug, media)".to_string();
                 tracing::error!("{}", error);
@@ -220,6 +212,14 @@ impl Media {
             }
         }
     }
+}
+
+fn verify_download(bytes: Vec<u8>, sha256: Option<&str>) -> Result<Vec<u8>, &'static str> {
+    use sha2::{Digest, Sha256};
+    if sha256.is_some_and(|expected| hex::encode(Sha256::digest(&bytes)) != expected) {
+        return Err("Hash Mismatch");
+    }
+    Ok(bytes)
 }
 
 // Note: size is required for SVG which has no inherent size, even if we don't resize

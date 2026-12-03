@@ -37,7 +37,7 @@ pub(super) fn render_content(
 
         let content_start = ui.next_widget_position();
 
-        for segment in note.shattered_content.segments.iter() {
+        for (segment_index, segment) in note.shattered_content.segments.iter().enumerate() {
             if ui.next_widget_position().y > content_start.y + MAX_POST_HEIGHT {
                 if !app.opened.contains(&note.event.id) {
                     ui.end_row();
@@ -47,7 +47,8 @@ pub(super) fn render_content(
                     } else {
                         Color32::BLACK
                     };
-                    let button = Button::new("Show more ▼").stroke(Stroke::new(1.0, text_color));
+                    let button =
+                        Button::new("Show more ▼").stroke(Stroke::new(1.0_f32, text_color));
                     if ui.add(button).clicked() {
                         app.opened.insert(note.event.id);
                     }
@@ -202,7 +203,9 @@ pub(super) fn render_content(
                         }
                     }
                 }
-                ContentSegment::Hyperlink(linkspan) => render_hyperlink(app, ui, &note, linkspan),
+                ContentSegment::Hyperlink(linkspan) => {
+                    render_hyperlink(app, ui, &note, linkspan, segment_index)
+                }
                 ContentSegment::Plain(textspan) => {
                     if render_plain(app, ui, &note, textspan, as_deleted, content_start) {
                         // returns true if it did a 'show more'
@@ -232,6 +235,7 @@ pub(super) fn render_hyperlink(
     ui: &mut Ui,
     note: &Ref<NoteData>,
     linkspan: &Span,
+    _segment_index: usize,
 ) {
     let link = match note.shattered_content.slice(linkspan) {
         Some(l) => l,
@@ -240,6 +244,27 @@ pub(super) fn render_hyperlink(
             return;
         }
     };
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if !note.direct_message
+        && matches!(app.page, Page::Feed(ref kind) if !matches!(kind, FeedKind::DmChat(_)))
+        && gossip_lib::Media::video_available()
+    {
+        if let Some(source) = url::Url::parse(link)
+            .ok()
+            .and_then(|url| egui_webview::shared_player::Source::youtube(&url))
+        {
+            let id = ui.make_persistent_id(("youtube", note.event.id, _segment_index));
+            if ui.cursor().min.x > ui.max_rect().min.x {
+                ui.end_row();
+            }
+            let row_height = ui.cursor().height();
+            app.web_videos.show_youtube(ui, id, source);
+            ui.end_row();
+            ui.set_row_height(row_height);
+            return;
+        }
+    }
 
     // Check for a matching imeta tag
     let mut file_metadata: Option<FileMetadata> = None;
@@ -267,7 +292,16 @@ pub(super) fn render_hyperlink(
             if mimetype.starts_with("image/") {
                 media::show_image(app, ui, nurl, privacy_issue, note.volatile, file_metadata);
             } else if mimetype.starts_with("video/") {
-                media::show_video(app, ui, nurl, privacy_issue, note.volatile, file_metadata);
+                let id = ui.make_persistent_id(("direct-video", note.event.id, _segment_index));
+                media::show_video(
+                    app,
+                    ui,
+                    id,
+                    nurl,
+                    privacy_issue,
+                    note.volatile,
+                    file_metadata,
+                );
             }
         } else {
             crate::ui::widgets::break_anywhere_hyperlink_to(ui, app, link, link);
@@ -304,7 +338,7 @@ pub(super) fn render_plain(
                 } else {
                     Color32::BLACK
                 };
-                let button = Button::new("Show more ▼").stroke(Stroke::new(1.0, text_color));
+                let button = Button::new("Show more ▼").stroke(Stroke::new(1.0_f32, text_color));
                 if ui.add(button).clicked() {
                     app.opened.insert(note.event.id);
                 }

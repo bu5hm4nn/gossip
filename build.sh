@@ -9,12 +9,17 @@ if [ $? -ne 0 ] ; then
     exit 1
 fi
 
-FFMPEG=$(ffmpeg --help >/dev/null 2>&1)
-if [ $? -eq 0 ] ; then
-    FEATURE_FFMPEG=",video-ffmpeg"
-else
-    FEATURE_FFMPEG=""
-fi
+# Apple Silicon has native video; other supported hosts need FFmpeg.
+case "$(rustc -vV)" in
+    *"host: aarch64-apple-darwin"*) FEATURE_VIDEO=",egui-video" ;;
+    *)
+        if ffmpeg --help >/dev/null 2>&1; then
+            FEATURE_VIDEO=",egui-video"
+        else
+            FEATURE_VIDEO=""
+        fi
+        ;;
+esac
 
 while true; do
     read -p "Do you need to use locally installed certificates (usually no)? (y/n) " yn
@@ -43,13 +48,13 @@ while true; do
     esac
 done
 
-FEATURES=$FEATURE_TLS$FEATURE_CJK$FEATURE_FFMPEG
+FEATURES=$FEATURE_TLS$FEATURE_CJK$FEATURE_VIDEO
 
 echo "Building with FEATURES=$FEATURES"
 
 export RUSTFLAGS="-C target-cpu=native --cfg tokio_unstable"
-cargo build --release --features=$FEATURES
-strip ./target/release/gossip
+cargo build --release --features="$FEATURES" || exit $?
+strip ./target/release/gossip || exit $?
 
 echo
 echo "The gossip binary is at ./target/release/gossip and can be moved anywhere you want."

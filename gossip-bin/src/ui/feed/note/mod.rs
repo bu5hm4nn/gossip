@@ -668,14 +668,17 @@ pub fn render_note_inside_framing(
 
             // MAIN CONTENT
             if !collapsed {
-                render_note_between_header_and_footer(
-                    app,
-                    ui,
-                    note_ref.clone(),
-                    !note.deletions.is_empty(),
-                    content_inner_margin,
-                    content_outer_margin,
-                );
+                // Include the outer note in the ID path of embeds in its reposts.
+                ui.push_id(("note-content", note.event.id), |ui| {
+                    render_note_between_header_and_footer(
+                        app,
+                        ui,
+                        note_ref.clone(),
+                        !note.deletions.is_empty(),
+                        content_inner_margin,
+                        content_outer_margin,
+                    );
+                });
 
                 // annotations
                 for (created_at, content) in note.annotations.iter() {
