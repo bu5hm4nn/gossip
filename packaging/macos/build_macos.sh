@@ -23,15 +23,21 @@ if [[ "$xcode_version" != $'Xcode 26.3\nBuild version 17C529' || "$sdk_version" 
     fi
     printf 'Using a non-release Xcode/SDK for a local smoke test.\n' >&2
 fi
-arch=$(uname -m)
-case "$arch" in
-    arm64) rust_target=aarch64-apple-darwin ;;
-    x86_64) rust_target=x86_64-apple-darwin ;;
-    *) printf 'Unsupported macOS architecture: %s\n' "$arch" >&2; exit 1 ;;
-esac
-rust_bin=$(python3 packaging/install-release-rust.py "$rust_target" "$stage/rustup")
+rust_triple() {
+    case "$1" in
+        arm64) printf '%s\n' aarch64-apple-darwin ;;
+        x86_64) printf '%s\n' x86_64-apple-darwin ;;
+        *) printf 'Unsupported macOS architecture: %s\n' "$1" >&2; return 1 ;;
+    esac
+}
+host_arch=$(uname -m)
+arch=${2:-$host_arch}
+rust_host=$(rust_triple "$host_arch")
+rust_target=$(rust_triple "$arch")
+rust_bin=$(python3 packaging/install-release-rust.py "$rust_host" "$stage/rustup" --extra-std "$rust_target")
 export PATH="$rust_bin:$PATH"
 {
+    printf 'rust-target=%s\n' "$rust_target"
     rustc -vV
     printf '%s\nmacOS SDK %s\n' "$xcode_version" "$sdk_version"
 } >> "$output/build-inputs.txt"
@@ -60,9 +66,6 @@ fi
 
 version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml)
 bundle_version=${version%%-*}
-case "$version" in
-    *-*) version="$version-$(git rev-parse --short=12 HEAD)" ;;
-esac
 
 app_stage="$stage/image"
 app="$app_stage/Gossip.app/Contents"
@@ -88,4 +91,4 @@ plutil -lint "$app/Info.plist"
 ) > "$output/payload.sha512"
 
 bash packaging/macos/create_dmg.sh "$app_stage" "$output/payload.sha512" \
-    "$output/gossip-$version-Darwin-$arch.dmg"
+    "$output/gossip-$version-macos-$arch.dmg"

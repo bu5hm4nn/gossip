@@ -30,7 +30,9 @@ RUN test -n "$GOSSIP_BUILD_COMMIT" && test -n "$SOURCE_DATE_EPOCH" \
     && cargo fetch --locked --target x86_64-unknown-linux-gnu
 RUN --network=none cargo build --frozen --release -p gossip --features lang-cjk \
     && mkdir /packages \
-    && cargo deb -p gossip --no-build --output /packages/
+    && version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml) \
+    && test -n "$version" \
+    && cargo deb -p gossip --no-build --output "/packages/gossip-$version-linux-x86_64.deb"
 
 FROM scratch AS export
 COPY --from=builder /packages/*.deb /

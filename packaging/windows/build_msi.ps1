@@ -5,6 +5,7 @@ param(
 
 $rustTarget = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $vsTarget = if ($Architecture -eq 'arm64') { 'arm64' } else { 'amd64' }
+$fileArch = if ($Architecture -eq 'x64') { 'x86_64' } else { 'arm64' }
 $peMachine = if ($Architecture -eq 'arm64') { 0xaa64 } else { 0x8664 }
 
 $ErrorActionPreference = 'Stop'
@@ -19,10 +20,15 @@ $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $originalPath = $env:Path
 Push-Location $root
 try {
+    $epoch = $env:SOURCE_DATE_EPOCH
+    if (-not $epoch) { $epoch = git show -s --format=%ct HEAD }
+    if ($epoch -notmatch '^\d+$') { throw 'Invalid SOURCE_DATE_EPOCH' }
+    $fileTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).UtcDateTime
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
     $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -property installationPath
     if (-not $vs) { throw 'Visual Studio 2022 Build Tools are required.' }
-    $hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $hostArch = if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'amd64' }
+    $rustHost = if ($hostArch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
     Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$vsTarget -host_arch=$hostArch -winsdk=10.0.26100.0 -vcvars_ver=14.44"
     $selectedTarget = if ($env:VSCMD_ARG_TGT_ARCH -eq 'x64') { 'amd64' } else { $env:VSCMD_ARG_TGT_ARCH }
@@ -32,11 +38,17 @@ try {
     if ($Architecture -eq 'arm64' -and -not (Get-Command clang -ErrorAction SilentlyContinue)) {
         throw 'The ARM64 build requires clang on PATH (used by ring).'
     }
-    $rustBin = python packaging/install-release-rust.py $rustTarget (Join-Path $stage.FullName 'rustup')
+    $rustBin = python packaging/install-release-rust.py $rustHost (Join-Path $stage.FullName 'rustup') --extra-std $rustTarget
     if (-not (Test-Path (Join-Path $rustBin 'rustc.exe'))) { throw 'Verified Rust compiler missing' }
     $env:Path = "$rustBin;$env:Path"
     $inputs = Join-Path $output 'build-inputs.txt'
     @("target=$rustTarget", "msvc=$env:VCToolsVersion", "msvc-host=$hostArch", "windows-sdk=$env:WindowsSDKVersion") | Add-Content $inputs
+    foreach ($tool in @('cl.exe', 'link.exe')) {
+        $path = (Get-Command $tool -CommandType Application).Source
+        $version = (Get-Item -LiteralPath $path).VersionInfo.FileVersion
+        $digest = (Get-FileHash -Algorithm SHA512 -LiteralPath $path).Hash.ToLowerInvariant()
+        "$tool version=$version sha512=$digest" | Add-Content $inputs
+    }
     if ($Architecture -eq 'arm64') { clang --version | Add-Content $inputs }
     & (Join-Path $rustBin 'rustc.exe') -vV | Add-Content $inputs
     & (Join-Path $rustBin 'cargo.exe') build --locked --release -p gossip --features lang-cjk --target $rustTarget --target-dir target
@@ -52,7 +64,6 @@ try {
     }
     $version = $Matches.full
     $msiVersion = $Matches.core
-    if ($version -ne $msiVersion) { $version += '-' + (git rev-parse --short=12 HEAD) }
 
     # Keep the installer layout, component IDs, and UpgradeCode. Give each
     # architecture and numeric version its own stable ProductCode.
@@ -68,15 +79,21 @@ try {
     $package.SummaryInformation.SetAttribute('Description', "Gossip $version $Architecture Installer")
     $wxs.Save((Join-Path $stage.FullName 'gossip.wxs'))
     Copy-Item $binaryPath, packaging/windows/gossip.ico -Destination $stage.FullName
+    foreach ($file in @('gossip.exe', 'gossip.ico')) {
+        (Get-Item -LiteralPath (Join-Path $stage.FullName $file)).LastWriteTimeUtc = $fileTime
+    }
     $hash = (Get-FileHash -Algorithm SHA512 $binaryPath).Hash.ToLowerInvariant()
     Set-Content -Path (Join-Path $output 'payload.sha512') -Value "$hash  gossip.exe" -Encoding ascii
 
+    $msi = Join-Path $stage.FullName "gossip-$version-windows-$fileArch.msi"
     Push-Location $stage.FullName
     try {
-        wix build -acceptEula wix7 -arch $Architecture gossip.wxs -o (Join-Path $output "gossip-$version-windows-$Architecture.msi")
+        wix build -acceptEula wix7 -arch $Architecture -pdbtype none gossip.wxs -o $msi
     } finally {
         Pop-Location
     }
+    python (Join-Path $PSScriptRoot 'normalize_msi.py') $msi $epoch
+    Move-Item -LiteralPath $msi -Destination $output -Force
 } finally {
     Pop-Location
     $env:Path = $originalPath

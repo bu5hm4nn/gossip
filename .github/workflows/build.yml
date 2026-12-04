@@ -22,7 +22,7 @@ jobs:
   plan:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      contains(fromJSON('["build:linux", "build:macos", "build:macos-intel", "build:windows", "build:windows-arm64"]'), github.event.label.name)
+      contains(fromJSON('["build:linux", "build:macos", "build:windows"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
@@ -45,9 +45,7 @@ jobs:
             case "${LABEL,,}" in
               build:linux) platforms='["linux"]' ;;
               build:macos) platforms='["macos"]' ;;
-              build:macos-intel) platforms='["macos-intel"]' ;;
               build:windows) platforms='["windows"]' ;;
-              build:windows-arm64) platforms='["windows-arm64"]' ;;
               *) exit 1 ;;
             esac
             replicas='["a"]'
@@ -70,7 +68,7 @@ jobs:
                 ;;
               *) echo 'Unknown dispatch mode.' >&2; exit 1 ;;
             esac
-            platforms='["linux","macos","macos-intel","windows","windows-arm64"]'
+            platforms='["linux","macos","windows"]'
             replicas='["a","b"]'
           fi
           printf 'platforms=%s\nreplicas=%s\n' "$platforms" "$replicas" >> "$GITHUB_OUTPUT"
@@ -82,7 +80,7 @@ jobs:
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
         replica: ${{ fromJSON(needs.plan.outputs.replicas) }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-26","macos-intel":"macos-15-intel","windows":"windows-2025","windows-arm64":"windows-11-arm"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-26","windows":"windows-11-arm"}')[matrix.platform] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,21 +98,23 @@ jobs:
         run: |
           bash packaging/debian/deb.sh dist
           (cd dist && sha512sum -- *.deb > payload.sha512)
-      - name: Build macOS disk image
-        if: startsWith(matrix.platform, 'macos')
+      - name: Build Apple Silicon and Intel disk images
+        if: matrix.platform == 'macos'
         shell: bash
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-          GOSSIP_MAC_ARCH: ${{ matrix.platform == 'macos-intel' && 'x86_64' || 'arm64' }}
         run: |
-          [[ "$(uname -m)" == "$GOSSIP_MAC_ARCH" ]]
-          bash packaging/macos/build_macos.sh dist
-      - name: Build Windows MSI
-        if: startsWith(matrix.platform, 'windows')
+          [[ "$(uname -m)" == arm64 ]]
+          mkdir -p dist/macos dist/macos-intel
+          cp dist/build-inputs.txt dist/macos/build-inputs.txt
+          cp dist/build-inputs.txt dist/macos-intel/build-inputs.txt
+          bash packaging/macos/build_macos.sh dist/macos arm64
+          bash packaging/macos/build_macos.sh dist/macos-intel x86_64
+      - name: Build Windows ARM64 and x64 MSIs
+        if: matrix.platform == 'windows'
         shell: pwsh
         env:
           GOSSIP_WIX_EULA: ${{ vars.GOSSIP_WIX_EULA }}
-          GOSSIP_WINDOWS_ARCH: ${{ matrix.platform == 'windows-arm64' && 'arm64' || 'x64' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:GOSSIP_WIX_EULA -cne 'wix7') {
@@ -125,7 +125,13 @@ jobs:
           $env:Path = "$tools;$env:Path"
           dotnet --info | Add-Content dist/build-inputs.txt
           wix --version | Add-Content dist/build-inputs.txt
-          & packaging/windows/build_msi.ps1 -OutputDirectory dist -Architecture $env:GOSSIP_WINDOWS_ARCH
+          foreach ($target in @(@{ Architecture = 'arm64'; Name = 'windows-arm64' }, @{ Architecture = 'x64'; Name = 'windows' })) {
+            $output = Join-Path dist $target.Name
+            New-Item -ItemType Directory -Path $output -Force | Out-Null
+            Copy-Item dist/build-inputs.txt $output
+            # Isolate each target's Visual Studio developer environment.
+            & pwsh -NoProfile -NonInteractive -File packaging/windows/build_msi.ps1 -OutputDirectory $output -Architecture $target.Architecture
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}-${{ matrix.replica }}
@@ -149,17 +155,23 @@ jobs:
           for platform in linux macos macos-intel windows windows-arm64; do
             first="candidates/package-$platform-a"
             second="candidates/package-$platform-b"
+            case "$platform" in
+              macos|macos-intel)
+                first="candidates/package-macos-a/$platform"
+                second="candidates/package-macos-b/$platform"
+                cmp "$first/"*.dmg "$second/"*.dmg
+                cp "$first/"*.dmg verified/ ;;
+              linux) cp "$first/"*.deb verified/ ;;
+              windows|windows-arm64)
+                first="candidates/package-windows-a/$platform"
+                second="candidates/package-windows-b/$platform"
+                cp "$first/"*.msi verified/ ;;
+            esac
             diff -u "$first/payload.sha512" "$second/payload.sha512"
-            if [[ "$platform" == macos* ]]; then
-              cmp "$first/"*.dmg "$second/"*.dmg
-            fi
             cp "$first/payload.sha512" "verified/$platform-payload.sha512"
-            for run in a b; do
-              cp "candidates/package-$platform-$run/build-inputs.txt" "verified/$platform-build-$run.txt"
-            done
+            cp "$first/build-inputs.txt" "verified/$platform-build-a.txt"
+            cp "$second/build-inputs.txt" "verified/$platform-build-b.txt"
           done
-          cp candidates/package-linux-a/*.deb candidates/package-macos-a/*.dmg candidates/package-macos-intel-a/*.dmg \
-            candidates/package-windows-a/*.msi candidates/package-windows-arm64-a/*.msi verified/
           (cd verified && sha512sum -- *.deb *.dmg *.msi > SHA512SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

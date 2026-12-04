@@ -38,7 +38,7 @@ def fetch(url, destination, expected):
         raise ValueError(f"SHA-256 mismatch for {url}")
 
 
-def install(target, home):
+def install(target, home, extra_std=None):
     home = home.resolve()
     if home.exists():
         raise ValueError(f"Release toolchain requires a fresh directory: {home}")
@@ -51,8 +51,11 @@ def install(target, home):
             f"{MANIFEST_SHA256}  {manifest_name}\n", encoding="ascii"
         )
         packages = tomllib.loads(manifest.read_text(encoding="utf-8"))["pkg"]
-        for name in COMPONENTS:
-            archive = packages[name]["target"][target]
+        components = [(name, target) for name in COMPONENTS]
+        if extra_std and extra_std != target:
+            components.append(("rust-std", extra_std))
+        for name, triple in components:
+            archive = packages[name]["target"][triple]
             url = archive["xz_url"]
             path = urlsplit(url).path
             if not path.startswith("/dist/") or ".." in Path(path).parts:
@@ -64,9 +67,10 @@ def install(target, home):
         env.pop("RUSTUP_TOOLCHAIN", None)
         env.update(RUSTUP_HOME=str(home), RUSTUP_DIST_SERVER=mirror.as_uri())
         command = ["rustup", "toolchain", "install", f"{VERSION}-{target}", "--profile", "minimal", "--no-self-update"]
-        # x64 tools may run under Rosetta or Windows on ARM emulation.
-        if target in ("x86_64-apple-darwin", "x86_64-pc-windows-msvc"):
+        if target == "x86_64-pc-windows-msvc":
             command.append("--force-non-host")
+        if extra_std and extra_std != target:
+            command.extend(["--target", extra_std])
         # Callers use stdout as the verified toolchain path; rustup also writes
         # its installation summary to stdout.
         subprocess.run(command, env=env, check=True, stdout=2)
@@ -77,5 +81,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=TARGETS)
     parser.add_argument("rustup_home", type=Path, help="new directory for the verified toolchain")
+    parser.add_argument("--extra-std", choices=TARGETS, help="verify and install an additional target standard library")
     arguments = parser.parse_args()
-    install(arguments.target, arguments.rustup_home)
+    install(arguments.target, arguments.rustup_home, arguments.extra_std)
