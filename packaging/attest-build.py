@@ -22,16 +22,25 @@ def statement(commit, platform, receipt, candidate):
     if [line for line in inputs.splitlines() if line.startswith("source=")] != [f"source={commit}"]:
         raise ValueError("CI build inputs do not identify the selected source commit")
     local = receipt.read_bytes().replace(b"\r\n", b"\n")
-    reference = (candidate / f"{platform}-payload.sha256").read_bytes().replace(b"\r\n", b"\n")
+    reference = (candidate / f"{platform}-payload.sha512").read_bytes().replace(b"\r\n", b"\n")
     if not local.strip() or local != reference:
         raise ValueError("Local and CI payload receipts differ; do not attest")
-    digest = hashlib.sha256(local).hexdigest()
+    file_hash = re.compile(rb"(?:[0-7]{3,4} )?[0-9a-f]{128} [ *][^\r\n]+")
+    directory = re.compile(rb"[0-7]{3,4} Gossip\.app(?:/[^\r\n]+)?/")
+    lines = local.splitlines()
+    if not any(file_hash.fullmatch(line) for line in lines) or any(
+        not file_hash.fullmatch(line)
+        and not (platform.startswith("macos") and directory.fullmatch(line))
+        for line in lines
+    ):
+        raise ValueError("Expected a SHA-512 payload receipt; do not attest")
+    digest = hashlib.sha512(local).hexdigest()
     return (
-        "Gossip build attestation v1\n"
+        "Gossip build attestation v2\n"
         f"Source: {commit}\n"
         f"Platform: {platform}\n"
         f"Scope: {SCOPES[platform]}\n"
-        f"Receipt SHA-256 (LF): {digest}\n"
+        f"Receipt SHA-512 (LF): {digest}\n"
         "I independently rebuilt this source and obtained the matching payload receipt below.\n\n"
     ).encode("utf-8") + local
 

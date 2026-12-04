@@ -99,7 +99,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           bash packaging/debian/deb.sh dist
-          (cd dist && sha256sum -- *.deb > payload.sha256)
+          (cd dist && sha512sum -- *.deb > payload.sha512)
       - name: Build macOS disk image
         if: startsWith(matrix.platform, 'macos')
         shell: bash
@@ -149,15 +149,18 @@ jobs:
           for platform in linux macos macos-intel windows windows-arm64; do
             first="candidates/package-$platform-a"
             second="candidates/package-$platform-b"
-            diff -u "$first/payload.sha256" "$second/payload.sha256"
-            cp "$first/payload.sha256" "verified/$platform-payload.sha256"
+            diff -u "$first/payload.sha512" "$second/payload.sha512"
+            if [[ "$platform" == macos* ]]; then
+              cmp "$first/"*.dmg "$second/"*.dmg
+            fi
+            cp "$first/payload.sha512" "verified/$platform-payload.sha512"
             for run in a b; do
               cp "candidates/package-$platform-$run/build-inputs.txt" "verified/$platform-build-$run.txt"
             done
           done
           cp candidates/package-linux-a/*.deb candidates/package-macos-a/*.dmg candidates/package-macos-intel-a/*.dmg \
             candidates/package-windows-a/*.msi candidates/package-windows-arm64-a/*.msi verified/
-          (cd verified && sha256sum -- *.deb *.dmg *.msi > SHA256SUMS.txt)
+          (cd verified && sha512sum -- *.deb *.dmg *.msi > SHA512SUMS.txt)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-release

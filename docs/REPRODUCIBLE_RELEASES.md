@@ -1,6 +1,6 @@
 # Reproducible Gossip releases on GitHub Actions
 
-[Package Gossip](../.github/workflows/build.yml) shares the same build recipes between PR previews and default-branch draft releases. PRs build a package only when requested by label. Manual `verify` and `draft` runs each build twice on clean runners and compare pre-signing SHA-256 checksums. The default `verify` mode uploads the comparison results and packages without creating a draft; only explicit `draft` mode can create one. See the [packaging runbook](../packaging/RELEASE.md) for setup and operation. This workflow is not proof that any release has already been reproduced.
+[Package Gossip](../.github/workflows/build.yml) shares the same build recipes between PR previews and default-branch draft releases. PRs build a package only when requested by label. Manual `verify` and `draft` runs each build twice on clean runners and compare pre-signing SHA-512 checksums. The default `verify` mode uploads the comparison results and packages without creating a draft; only explicit `draft` mode can create one. See the [packaging runbook](../packaging/RELEASE.md) for setup and operation. This workflow is not proof that any release has already been reproduced.
 
 The separate [CI workflow](../.github/workflows/ci.yml) runs Linux Clippy when a PR is opened or reopened and whenever new commits are pushed to it. The `ci:macos` and `ci:windows` labels opt in to Clippy on those platforms; the `build:*` labels request actual packages.
 
@@ -9,10 +9,10 @@ The separate [CI workflow](../.github/workflows/ci.yml) runs Linux Clippy when a
 | Target | Recipe and selected build inputs | Comparison gate |
 | --- | --- | --- |
 | Debian amd64 | [Docker recipe](../packaging/debian/Dockerfile) with an image digest, Debian package snapshots, checksum-pinned `cargo-deb`, Rust 1.100.1, and locked Cargo dependencies. Fetch separately, then compile offline from a `git archive` of the selected commit. | The complete `.deb` must match byte for byte. |
-| Apple Silicon and Intel macOS | [DMG recipe](../packaging/macos/build_macos.sh) with Rust 1.100.1 and an exact Xcode build on each native hosted runner. Intel runtime behavior is untested. | Relative paths, permissions, and file hashes inside `Gossip.app` must match per architecture before release signing and notarization. `hdiutil` output is not compared for reproducibility. |
+| Apple Silicon and Intel macOS | [DMG recipe](../packaging/macos/build_macos.sh) with Rust 1.100.1 and an exact Xcode build on each native hosted runner. Intel runtime behavior is untested. | Both the app receipt (paths, permissions, and file hashes) and the whole pre-signing `.dmg` must match per architecture. The [disk-image recipe](../packaging/macos/create_dmg.sh) pins xorriso 1.5.8.pl02, normalizes filesystem timestamps and the volume serial, and replaces `hdiutil`'s random UDIF segment ID with a content-derived one. |
 | Windows x64 and ARM64 | [MSI recipe](../packaging/windows/build_msi.ps1) with Rust 1.100.1, WiX 7.0.1, MSVC 14.44, and SDK 10.0.26100.0. ARM64 also needs `clang`. Each architecture has its own native runner and MSI. | The executable before Authenticode signing must match for each architecture. The MSI itself is not compared for reproducibility. |
 
-The job records build inputs and uses the source commit timestamp as `SOURCE_DATE_EPOCH`. It fails on a mismatch and retains both candidates for comparison. If hashes diverge, look for embedded paths, timestamps, toolchain drift, or package metadata before considering a release. Expanding the gate to cover the entire MSI and DMG would require controlling their generated metadata as well. A runner label is not an immutable image.
+The job records build inputs and uses the source commit timestamp as `SOURCE_DATE_EPOCH`. It fails on a mismatch and retains both candidates for comparison. If hashes diverge, look for embedded paths, timestamps, toolchain drift, or package metadata before considering a release. Expanding the gate to cover the entire MSI would require controlling its generated metadata as well. The DMG gate does not compare a notarized or separately signed image. A runner label is not an immutable image.
 
 ## Independent verification
 
@@ -23,14 +23,14 @@ For Gossip, the first milestone is byte-identical pre-signing payloads from the 
 ### Rebuild and attest to one platform
 
 1. Verify the release tag and check it out into a fresh checkout. Set `SOURCE_DATE_EPOCH` from `git show -s --format=%ct HEAD` and `GOSSIP_BUILD_COMMIT` from `git rev-parse HEAD`. The Debian wrapper sets these itself.
-2. Run the public recipe for your target without reusing build outputs. The native recipes require Python 3.11+ and rustup; they provision the verified Rust release. On macOS, point `DEVELOPER_DIR` at Xcode 26.3 (17C529, macOS SDK 26.2) and run `bash packaging/macos/build_macos.sh "$PWD/dist"`. On Debian amd64 run `bash packaging/debian/deb.sh "$PWD/dist"`, then `(cd dist && sha256sum -- *.deb > payload.sha256)`. On Windows use Visual Studio 2022 Build Tools with the toolset for your target, WiX 7.0.1, and PowerShell 7. Run `./packaging/windows/build_msi.ps1 -Architecture x64 -OutputDirectory dist-x64` or substitute `arm64` and `dist-arm64`. Follow the [runbook](../packaging/RELEASE.md) for the WiX terms.
-3. Obtain the candidate receipts and build input logs from the extracted `verified-release` Actions artifact or the draft release. Compare toolchain inputs; on Windows match the MSVC/SDK reported by the candidate first. Never use a macOS smoke build with an alternate SDK as release evidence.
+2. Run the public recipe for your target without reusing build outputs. The native recipes require Python 3.11+ and rustup; they provision the verified Rust release. On macOS, point `DEVELOPER_DIR` at Xcode 26.3 (17C529, macOS SDK 26.2) and run `bash packaging/macos/build_macos.sh "$PWD/dist"`. On Debian amd64 run `bash packaging/debian/deb.sh "$PWD/dist"`, then `(cd dist && sha512sum -- *.deb > payload.sha512)`. On Windows use Visual Studio 2022 Build Tools with the toolset for your target, WiX 7.0.1, and PowerShell 7. Run `./packaging/windows/build_msi.ps1 -Architecture x64 -OutputDirectory dist-x64` or substitute `arm64` and `dist-arm64`. Follow the [runbook](../packaging/RELEASE.md) for the WiX terms.
+3. Obtain the candidate receipts and build input logs from the extracted `verified-release` Actions artifact or the draft release. Compare toolchain inputs; on Windows match the MSVC/SDK reported by the candidate first. For macOS, also compare the `.dmg` itself with `cmp` against the matching **unsigned** CI artifact. The app attestation below covers only the app receipt. Never use a macOS smoke build with an alternate SDK as release evidence.
 4. For example, on macOS create and sign the attestation below. Use `linux`, `macos-intel`, `windows` (x64), or `windows-arm64` instead for those targets. The helper rejects a different source commit or nonmatching receipt; it cannot prove you actually compiled it. Submit the statement, detached signature and your public key fingerprint through the release's announced attestation channel once one is available. Each builder submits and signs their own record.
 
 ```sh
 python3 packaging/attest-build.py "$(git rev-parse HEAD)" macos \
-  dist/payload.sha256 /path/to/verified-release macos-attestation.txt
-gpg --armor --detach-sign macos-attestation.txt
+  dist/payload.sha512 /path/to/verified-release macos-attestation.txt
+gpg --digest-algo SHA512 --armor --detach-sign macos-attestation.txt
 ```
 
 Another reviewer can verify the detached signature and compare the statement's commit, scope, and receipt with their own build. Verify the signing key fingerprint independently; a matching signature alone does not establish the builder's identity.
@@ -41,7 +41,7 @@ Use the official prebuilt Rust release as a trusted input; we do not plan to boo
 
 [`install-release-rust.py`](../packaging/install-release-rust.py) checks the pinned manifest and all three archives before provisioning rustup from a temporary local mirror. All three packaging recipes use this helper. Reproducible platform-signed installers and a public location for collecting builder attestations are follow-up milestones.
 
-Signing credentials never enter the build jobs. Final signed or notarized artifacts need their own checksums; matching pre-signing inputs does not imply matching signatures or signed installer bytes. The draft must be reviewed before manual publication.
+Signing credentials never enter the build jobs. The current recipe emits `payload.sha512` and `SHA512SUMS.txt`; older SHA-256 receipts are not interchangeable. Final signed or notarized artifacts need their own checksums; matching pre-signing inputs does not imply matching signatures or signed installer bytes. The draft must be reviewed before manual publication.
 
 ## Remaining release checks
 

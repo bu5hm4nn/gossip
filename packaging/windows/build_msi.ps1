@@ -68,8 +68,8 @@ try {
     $package.SummaryInformation.SetAttribute('Description', "Gossip $version $Architecture Installer")
     $wxs.Save((Join-Path $stage.FullName 'gossip.wxs'))
     Copy-Item $binaryPath, packaging/windows/gossip.ico -Destination $stage.FullName
-    $hash = (Get-FileHash -Algorithm SHA256 $binaryPath).Hash.ToLowerInvariant()
-    Set-Content -Path (Join-Path $output 'payload.sha256') -Value "$hash  gossip.exe" -Encoding ascii
+    $hash = (Get-FileHash -Algorithm SHA512 $binaryPath).Hash.ToLowerInvariant()
+    Set-Content -Path (Join-Path $output 'payload.sha512') -Value "$hash  gossip.exe" -Encoding ascii
 
     Push-Location $stage.FullName
     try {
