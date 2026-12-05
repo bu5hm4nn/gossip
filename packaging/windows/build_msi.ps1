@@ -50,7 +50,9 @@ try {
     }
     if ($Architecture -eq 'arm64') { clang --version | Add-Content $inputs }
     & (Join-Path $rustBin 'rustc.exe') -vV | Add-Content $inputs
-    & (Join-Path $rustBin 'cargo.exe') build --locked --release -p gossip --features lang-cjk --target $rustTarget --target-dir target
+    # The unsigned release payload does not ship a PDB. Make the PE timestamp
+    # deterministic and omit the CodeView record with its build-specific GUID.
+    & (Join-Path $rustBin 'cargo.exe') rustc --locked --release -p gossip --bin gossip --features lang-cjk --target $rustTarget --target-dir target -- -C link-arg=/Brepro -C link-arg=/DEBUG:NONE
     $binaryPath = "target/$rustTarget/release/gossip.exe"
     $binary = [IO.File]::ReadAllBytes((Join-Path $root $binaryPath))
     $pe = [BitConverter]::ToInt32($binary, 60)
