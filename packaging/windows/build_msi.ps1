@@ -18,6 +18,7 @@ $root = git -C $PSScriptRoot rev-parse --show-toplevel
 $stage = New-Item -ItemType Directory -Path ([IO.Path]::Combine([IO.Path]::GetTempPath(), [Guid]::NewGuid().ToString()))
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $originalPath = $env:Path
+$originalRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location $root
 try {
     $epoch = $env:SOURCE_DATE_EPOCH
@@ -43,13 +44,32 @@ try {
     $inputs = Join-Path $output 'build-inputs.txt'
     @("target=$rustTarget", "msvc=$env:VCToolsVersion", "msvc-host=$hostArch", "windows-sdk=$env:WindowsSDKVersion") | Add-Content $inputs
     foreach ($tool in @('cl.exe', 'link.exe')) {
-        $path = (Get-Command $tool -CommandType Application).Source
+        $path = (Get-Command $tool -CommandType Application | Select-Object -First 1).Source
         $version = (Get-Item -LiteralPath $path).VersionInfo.FileVersion
         $digest = (Get-FileHash -Algorithm SHA512 -LiteralPath $path).Hash.ToLowerInvariant()
         "$tool version=$version sha512=$digest" | Add-Content $inputs
     }
-    if ($Architecture -eq 'arm64') { clang --version | Add-Content $inputs }
+    if ($Architecture -eq 'arm64') {
+        $clang = (Get-Command clang -CommandType Application | Select-Object -First 1).Source
+        & $clang --version | Add-Content $inputs
+        "clang.exe sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $clang).Hash.ToLowerInvariant())" | Add-Content $inputs
+    }
     & (Join-Path $rustBin 'rustc.exe') -vV | Add-Content $inputs
+
+    # Apply to dependencies as well as Gossip. The paths appear in panic
+    # strings and in locations for Cargo-generated bindings, not just in PDBs.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $cargoHome = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($cargoHome)
+    $checkout = (Get-Item -LiteralPath $root).FullName
+    # CARGO_ENCODED_RUSTFLAGS replaces the flags in .cargo/config.toml.
+    $env:CARGO_ENCODED_RUSTFLAGS = @(
+        '--cfg', 'tokio_unstable',
+        "--remap-path-prefix=$checkout=/gossip",
+        "--remap-path-prefix=$($checkout.Replace('\', '/'))=/gossip",
+        "--remap-path-prefix=$cargoHome=/cargo",
+        "--remap-path-prefix=$($cargoHome.Replace('\', '/'))=/cargo"
+    ) -join [char]0x1f
+
     # The unsigned release payload does not ship a PDB. Make the PE timestamp
     # deterministic and omit the CodeView record with its build-specific GUID.
     & (Join-Path $rustBin 'cargo.exe') rustc --locked --release -p gossip --bin gossip --features lang-cjk --target $rustTarget --target-dir target -- -C link-arg=/Brepro -C link-arg=/DEBUG:NONE
@@ -98,5 +118,6 @@ try {
 } finally {
     Pop-Location
     $env:Path = $originalPath
+    $env:CARGO_ENCODED_RUSTFLAGS = $originalRustFlags
     Remove-Item -LiteralPath $stage.FullName -Recurse -Force
 }
