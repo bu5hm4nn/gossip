@@ -1,26 +1,38 @@
-FROM rust:1.85-bookworm as builder
+FROM rust:1.100.1-bookworm@sha256:49b7b30d7c9511319995d1d5f6ad7a1859588064d6d8cb67dac487c548d71d86 AS builder
 
-RUN apt-get update \
-    && apt-get install --no-install-recommends -y \
-       build-essential \
-       ca-certificates \
-       curl \
-       libfontconfig1-dev \
-       libssl-dev \
-       pkg-config \
-       sudo \
-    && apt -y autoremove \
-    && apt clean \
+# Pin Debian inputs separately from the base image. Snapshot metadata still
+# uses Debian archive signing keys; only expiration checks are disabled.
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+    && printf '%s\n' \
+       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20261128T000000Z/ bookworm main' \
+       'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261128T000000Z/ bookworm-security main' \
+       > /etc/apt/sources.list \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y libfontconfig1-dev pkg-config python3 \
     && rm -rf /var/lib/apt/lists/*
-RUN cargo install cargo-deb
 
+# cargo-deb v3.8.0, from the project's GitHub release (Linux x86-64).
+RUN curl -fsSLo /tmp/cargo-deb.deb https://github.com/kornelski/cargo-deb/releases/download/v3.8.0/cargo-deb_3.8.0-1_amd64.deb \
+    && echo 'c6bd0a4affaa232814cc615b2597457f1d44fdfe1c8ebd643f3a491a1f244040  /tmp/cargo-deb.deb' | sha256sum -c - \
+    && dpkg-deb -x /tmp/cargo-deb.deb / \
+    && rm /tmp/cargo-deb.deb
 
-# Build gossip
-COPY ./ gossip/
-WORKDIR gossip
-RUN mkdir -p /gossip/artifacts
-RUN cargo deb -p gossip
-RUN ls /gossip/target/debian/
+COPY packaging/install-release-rust.py /tmp/install-release-rust.py
+RUN python3 /tmp/install-release-rust.py x86_64-unknown-linux-gnu /opt/release-rustup
+ENV PATH=/opt/release-rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/bin:$PATH
 
-FROM scratch as custom-exporter
-COPY --from=builder /gossip/target/debian/gossip*_amd64.deb .
+WORKDIR /gossip
+COPY . .
+ARG GOSSIP_BUILD_COMMIT
+ARG SOURCE_DATE_EPOCH
+ENV TZ=UTC LC_ALL=C
+RUN test -n "$GOSSIP_BUILD_COMMIT" && test -n "$SOURCE_DATE_EPOCH" \
+    && cargo fetch --locked --target x86_64-unknown-linux-gnu
+RUN --network=none cargo build --frozen --release -p gossip --features lang-cjk \
+    && mkdir /packages \
+    && version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml) \
+    && test -n "$version" \
+    && cargo deb -p gossip --no-build --output "/packages/gossip-$version-linux-x86_64.deb"
+
+FROM scratch AS export
+COPY --from=builder /packages/*.deb /

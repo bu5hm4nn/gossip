@@ -178,7 +178,7 @@ pub fn parse_nip05(nip05: &str) -> Result<(String, String), Error> {
             return Err(ErrorKind::InvalidDnsId.into());
         }
         if let Ok(ipaddr) = domain.parse::<core_net::IpAddr>() {
-            if ! ipaddr.is_global() {
+            if !ipaddr.is_global() {
                 return Err(ErrorKind::InvalidDnsId.into());
             }
         }
