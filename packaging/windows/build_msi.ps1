@@ -24,9 +24,8 @@ try {
     if (-not $epoch) { $epoch = git show -s --format=%ct HEAD }
     if ($epoch -notmatch '^\d+$') { throw 'Invalid SOURCE_DATE_EPOCH' }
     $fileTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).UtcDateTime
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-    $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -property installationPath
-    if (-not $vs) { throw 'Visual Studio 2022 Build Tools are required.' }
+    . (Join-Path $PSScriptRoot 'release-toolchain.ps1')
+    $vs = Get-ReleaseVisualStudio
     $hostArch = if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'amd64' }
     $rustHost = if ($hostArch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
     Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')

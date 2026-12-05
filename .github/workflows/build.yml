@@ -110,6 +110,10 @@ jobs:
           cp dist/build-inputs.txt dist/macos-intel/build-inputs.txt
           bash packaging/macos/build_macos.sh dist/macos arm64
           bash packaging/macos/build_macos.sh dist/macos-intel x86_64
+      - name: Prepare Windows MSVC 14.44 cross-tools
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: ./packaging/windows/prepare-ci-toolchain.ps1
       - name: Build Windows ARM64 and x64 MSIs
         if: matrix.platform == 'windows'
         shell: pwsh
