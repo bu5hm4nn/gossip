@@ -16,7 +16,7 @@ jobs:
   plan:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      contains(fromJSON('["build:linux", "build:macos", "build:windows"]'), github.event.label.name)
+      contains(fromJSON('["build:linux", "build:macos", "build:windows", "build:windows-lld"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
@@ -37,7 +37,7 @@ jobs:
             case "${LABEL,,}" in
               build:linux) platforms='["linux"]' ;;
               build:macos) platforms='["macos"]' ;;
-              build:windows) platforms='["windows"]' ;;
+              build:windows|build:windows-lld) platforms='["windows"]' ;;
               *) exit 1 ;;
             esac
           else
@@ -104,6 +104,7 @@ jobs:
         shell: pwsh
         env:
           GOSSIP_WIX_EULA: ${{ vars.GOSSIP_WIX_EULA }}
+          CAPTURE_LLD: ${{ github.event_name == 'pull_request' && github.event.label.name == 'build:windows-lld' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:GOSSIP_WIX_EULA -cne 'wix7') {
@@ -114,13 +115,26 @@ jobs:
           $env:Path = "$tools;$env:Path"
           dotnet --info | Add-Content dist/build-inputs.txt
           wix --version | Add-Content dist/build-inputs.txt
-          foreach ($target in @(@{ Architecture = 'arm64'; Name = 'windows-arm64' }, @{ Architecture = 'x64'; Name = 'windows' })) {
+          $targets = @(@{ Architecture = 'arm64'; Name = 'windows-arm64' }, @{ Architecture = 'x64'; Name = 'windows' })
+          if ($env:CAPTURE_LLD -eq 'true') {
+            $targets = @(@{ Architecture = 'x64'; Name = 'windows' })
+            $env:LLD_REPRODUCE = Join-Path $env:RUNNER_TEMP 'gossip-x64-link.tar'
+          }
+          foreach ($target in $targets) {
             $output = Join-Path dist $target.Name
             New-Item -ItemType Directory -Path $output -Force | Out-Null
             Copy-Item dist/build-inputs.txt $output
             # Isolate each target's Visual Studio developer environment.
             & pwsh -NoProfile -NonInteractive -File packaging/windows/build_msi.ps1 -OutputDirectory $output -Architecture $target.Architecture
           }
+      - name: Upload x64 link reproducer
+        if: matrix.platform == 'windows' && github.event_name == 'pull_request' && github.event.label.name == 'build:windows-lld'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-link-repro
+          path: ${{ runner.temp }}/gossip-x64-link.tar
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
