@@ -70,26 +70,29 @@ try {
         "--remap-path-prefix=$($cargoHome.Replace('\', '/'))=/cargo"
     ) -join [char]0x1f
 
-    # The unsigned release payload does not ship a PDB. Make the PE timestamp
-    # deterministic and omit the CodeView record with its build-specific GUID.
-    $linkFlags = @('-C', 'link-arg=/Brepro', '-C', 'link-arg=/DEBUG:NONE')
-    if ($Architecture -eq 'x64') {
-        # Use the linker shipped with the verified Rust distribution and fix
-        # its thread count so layout does not depend on the build host.
-        $sysroot = & (Join-Path $rustBin 'rustc.exe') --print sysroot
-        $lld = Join-Path $sysroot "lib/rustlib/$rustHost/bin/rust-lld.exe"
-        if (-not (Test-Path -LiteralPath $lld -PathType Leaf)) { throw 'Verified Rust linker missing.' }
-        "rust-lld.exe sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $lld).Hash.ToLowerInvariant())" | Add-Content $inputs
-        $linkFlags += '-C', "linker=$lld", '-C', 'linker-flavor=lld-link', '-C', 'link-arg=/threads:1'
-        foreach ($name in @('libcmt.lib', 'msvcrt.lib', 'vcruntime.lib', 'ucrt.lib', 'kernel32.lib')) {
-            $library = $env:LIB.Split(';', [StringSplitOptions]::RemoveEmptyEntries) |
-                ForEach-Object { Join-Path $_ $name } |
-                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-                Select-Object -First 1
-            if ($library) {
-                "$name sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $library).Hash.ToLowerInvariant())" | Add-Content $inputs
-            }
+    # Use the verified Rust toolchain's LLD on both targets, with fixed
+    # parallelism and reproducible PE metadata. We do not ship a PDB.
+    $sysroot = & (Join-Path $rustBin 'rustc.exe') --print sysroot
+    $lld = Join-Path $sysroot "lib/rustlib/$rustHost/bin/rust-lld.exe"
+    if (-not (Test-Path -LiteralPath $lld -PathType Leaf)) { throw 'Verified Rust linker missing.' }
+    "rust-lld.exe sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $lld).Hash.ToLowerInvariant())" | Add-Content $inputs
+    foreach ($name in @('libcmt.lib', 'msvcrt.lib', 'vcruntime.lib', 'ucrt.lib', 'kernel32.lib')) {
+        $library = $env:LIB.Split(';', [StringSplitOptions]::RemoveEmptyEntries) |
+            ForEach-Object { Join-Path $_ $name } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+        if ($library) {
+            "$name sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $library).Hash.ToLowerInvariant())" | Add-Content $inputs
         }
+    }
+    $linkFlags = @('-C', "linker=$lld", '-C', 'linker-flavor=lld-link',
+        '-C', 'link-arg=/threads:1', '-C', 'link-arg=/Brepro', '-C', 'link-arg=/DEBUG:NONE')
+    if ($Architecture -eq 'x64') {
+        # Stabilize the position of Rust's shared panic type descriptor. /WX
+        # rejects a stale order-file symbol when the pinned Rust changes.
+        $order = Join-Path $PSScriptRoot 'x64-link-order.txt'
+        "x64-link-order.txt sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $order).Hash.ToLowerInvariant())" | Add-Content $inputs
+        $linkFlags += '-C', "link-arg=/ORDER:@$order", '-C', 'link-arg=/WX'
     }
     & (Join-Path $rustBin 'cargo.exe') rustc --locked --release -p gossip --bin gossip --features lang-cjk --target $rustTarget --target-dir target -- @linkFlags
     $binaryPath = "target/$rustTarget/release/gossip.exe"
