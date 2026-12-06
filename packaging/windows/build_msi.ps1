@@ -85,15 +85,13 @@ try {
             "$name sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $library).Hash.ToLowerInvariant())" | Add-Content $inputs
         }
     }
+    # The pinned Rust compiler emits the same shared panic type descriptor
+    # symbol for both targets. /WX rejects a stale entry on compiler upgrades.
+    $order = Join-Path $PSScriptRoot 'link-order.txt'
+    "link-order.txt sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $order).Hash.ToLowerInvariant())" | Add-Content $inputs
     $linkFlags = @('-C', "linker=$lld", '-C', 'linker-flavor=lld-link',
-        '-C', 'link-arg=/threads:1', '-C', 'link-arg=/Brepro', '-C', 'link-arg=/DEBUG:NONE')
-    if ($Architecture -eq 'x64') {
-        # Stabilize the position of Rust's shared panic type descriptor. /WX
-        # rejects a stale order-file symbol when the pinned Rust changes.
-        $order = Join-Path $PSScriptRoot 'x64-link-order.txt'
-        "x64-link-order.txt sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $order).Hash.ToLowerInvariant())" | Add-Content $inputs
-        $linkFlags += '-C', "link-arg=/ORDER:@$order", '-C', 'link-arg=/WX'
-    }
+        '-C', 'link-arg=/threads:1', '-C', 'link-arg=/Brepro', '-C', 'link-arg=/DEBUG:NONE',
+        '-C', "link-arg=/ORDER:@$order", '-C', 'link-arg=/WX')
     & (Join-Path $rustBin 'cargo.exe') rustc --locked --release -p gossip --bin gossip --features lang-cjk --target $rustTarget --target-dir target -- @linkFlags
     $binaryPath = "target/$rustTarget/release/gossip.exe"
     $binary = [IO.File]::ReadAllBytes((Join-Path $root $binaryPath))
