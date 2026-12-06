@@ -66,6 +66,8 @@ fi
 
 version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml)
 bundle_version=${version%%-*}
+flavor=$(<packaging/release-flavor)
+[[ "$flavor" =~ ^[a-z0-9]+$ ]] || { printf 'Invalid packaging/release-flavor\n' >&2; exit 1; }
 
 app_stage="$stage/image"
 app="$app_stage/Gossip.app/Contents"
@@ -91,4 +93,4 @@ plutil -lint "$app/Info.plist"
 ) > "$output/payload.sha512"
 
 bash packaging/macos/create_dmg.sh "$app_stage" "$output/payload.sha512" \
-    "$output/gossip-$version-macos-$arch.dmg"
+    "$output/gossip-$version-$flavor-macos-$arch.dmg"

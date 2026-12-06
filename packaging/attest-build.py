@@ -18,7 +18,7 @@ SCOPES = {
 def statement(commit, platform, receipt, candidate):
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Provide the full source commit SHA")
-    inputs = (candidate / f"{platform}-build-a.txt").read_text(encoding="utf-8")
+    inputs = (candidate / f"{platform}-build.txt").read_text(encoding="utf-8")
     if [line for line in inputs.splitlines() if line.startswith("source=")] != [f"source={commit}"]:
         raise ValueError("CI build inputs do not identify the selected source commit")
     local = receipt.read_bytes().replace(b"\r\n", b"\n")
@@ -50,7 +50,7 @@ if __name__ == "__main__":
     parser.add_argument("commit")
     parser.add_argument("platform", choices=SCOPES)
     parser.add_argument("local_receipt", type=Path)
-    parser.add_argument("ci_candidate", type=Path, help="extracted verified-release artifact")
+    parser.add_argument("ci_candidate", type=Path, help="extracted release-candidates artifact")
     parser.add_argument("output", type=Path, help="new attestation file (not signed)")
     args = parser.parse_args()
     try:

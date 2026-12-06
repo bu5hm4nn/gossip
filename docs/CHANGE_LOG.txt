@@ -1,3 +1,33 @@
+0.15.0-bu5hm4nn
+================
+
+This is a release of the bu5hm4nn fork, not an upstream Gossip release.
+It includes the two fork performance fixes and upstream changes since 0.14.0.
+
+Fork performance fixes
+
+* Persist viewed state in the background so marking notes and chats as seen
+  does not block the UI on database writes.
+* Use read-only LMDB transactions for table lookups so reads do not have to
+  wait for the database writer when no transaction was supplied.
+
+Upstream highlights since 0.14.0
+
+* Add Mark All Read to the feed and inbox. Link hashtags to fast local search,
+  and keep search results visible when the search box loses focus.
+* Generate profile identicons locally. Add options to copy images and links,
+  and display reposts that reference addressable events.
+* Improve NIP-46 remote signing and approval prompts. Persist identities in a
+  new format via a database migration.
+* Respect declared relay lists more strictly, and resend posts after relay
+  authentication when the relay first rejected them as auth-required.
+* Reject non-global IP addresses for NIP-05 domains and limit the resources
+  available to spam-filter scripts.
+* Update LMDB bindings, guard against possible database corruption, and improve
+  pruning on large databases. Pruning moved from the UI to command-line tools.
+* Honor Nostr requests to vanish addressed to all relays by removing the
+  person's data from the local database.
+
 0.12.0 (unfinished)
 ======
 

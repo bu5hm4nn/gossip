@@ -104,6 +104,8 @@ try {
     }
     $version = $Matches.full
     $msiVersion = $Matches.core
+    $flavor = (Get-Content packaging/release-flavor -Raw).TrimEnd("`r", "`n")
+    if ($flavor -cnotmatch '\A[a-z0-9]+\z') { throw 'Invalid packaging/release-flavor' }
 
     # Keep the installer layout, component IDs, and UpgradeCode. Give each
     # architecture and numeric version its own stable ProductCode.
@@ -125,7 +127,7 @@ try {
     $hash = (Get-FileHash -Algorithm SHA512 $binaryPath).Hash.ToLowerInvariant()
     Set-Content -Path (Join-Path $output 'payload.sha512') -Value "$hash  gossip.exe" -Encoding ascii
 
-    $msi = Join-Path $stage.FullName "gossip-$version-windows-$fileArch.msi"
+    $msi = Join-Path $stage.FullName "gossip-$version-$flavor-windows-$fileArch.msi"
     Push-Location $stage.FullName
     try {
         wix build -acceptEula wix7 -arch $Architecture -pdbtype none gossip.wxs -o $msi

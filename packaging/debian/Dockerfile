@@ -36,8 +36,10 @@ RUN --network=none cargo build --frozen --release -p gossip --features lang-cjk 
     && mkdir /packages \
     && version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml) \
     && test -n "$version" \
+    && flavor=$(cat packaging/release-flavor) \
+    && case "$flavor" in ''|*[!a-z0-9]*) echo 'Invalid packaging/release-flavor' >&2; exit 1;; esac \
     && XZ_DEFAULTS= XZ_OPT=--threads=1 cargo deb -p gossip --no-build \
-       --compress-type xz --compress-system --output "/packages/gossip-$version-linux-x86_64.deb"
+       --compress-type xz --compress-system --output "/packages/gossip-$version-$flavor-linux-x86_64.deb"
 
 FROM scratch AS export
 COPY --from=builder /packages/*.deb /
