@@ -8,7 +8,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
        'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20261128T000000Z/ bookworm-security main' \
        > /etc/apt/sources.list \
     && apt-get update \
-    && apt-get install --no-install-recommends -y libfontconfig1-dev pkg-config python3 \
+    && apt-get install --no-install-recommends -y libfontconfig1-dev pkg-config python3 xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 # cargo-deb v3.8.0, from the project's GitHub release (Linux x86-64).
@@ -25,14 +25,19 @@ WORKDIR /gossip
 COPY . .
 ARG GOSSIP_BUILD_COMMIT
 ARG SOURCE_DATE_EPOCH
-ENV TZ=UTC LC_ALL=C
+# Fixed in-container source and dependency paths keep Rust paths stable
+# regardless of the host checkout and Cargo cache locations.
+ENV CARGO_HOME=/usr/local/cargo TZ=UTC LC_ALL=C
 RUN test -n "$GOSSIP_BUILD_COMMIT" && test -n "$SOURCE_DATE_EPOCH" \
     && cargo fetch --locked --target x86_64-unknown-linux-gnu
+# cargo-deb's built-in xz encoder auto-detects host parallelism. Use the
+# image's xz in single-threaded mode for a fixed archive encoding.
 RUN --network=none cargo build --frozen --release -p gossip --features lang-cjk \
     && mkdir /packages \
     && version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml) \
     && test -n "$version" \
-    && cargo deb -p gossip --no-build --output "/packages/gossip-$version-linux-x86_64.deb"
+    && XZ_DEFAULTS= XZ_OPT=--threads=1 cargo deb -p gossip --no-build \
+       --compress-type xz --compress-system --output "/packages/gossip-$version-linux-x86_64.deb"
 
 FROM scratch AS export
 COPY --from=builder /packages/*.deb /
