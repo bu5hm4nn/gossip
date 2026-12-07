@@ -14,6 +14,30 @@ See [Reproducible Gossip releases](../docs/REPRODUCIBLE_RELEASES.md) for the com
 
 ---
 
+## Installer smoke tests (run inside the test machine)
+
+Use a clean test machine of your choice, physical or virtual. The scripts take
+an installer path and do not create, start, snapshot, or restore VMs. If your
+machine supports snapshots, take one before the test and save any logs you want
+before rolling back. Only test packages you trust.
+
+| Installer | Guest command |
+| --- | --- |
+| Debian amd64 (with package dependencies already installed) | `bash packaging/debian/test_installer.sh /path/to/gossip.deb` |
+| macOS (run once on native ARM64 and once on native Intel) | `bash packaging/macos/test_installer.sh /path/to/gossip.dmg` |
+| Windows (elevated PowerShell 7) | `./packaging/windows/test_installer.ps1 -Installer C:\path\to\gossip.msi -Architecture arm64` (use `x64` for the other MSI) |
+
+Debian and Windows install the package, launch the installed binary with a
+throwaway data directory, and verify uninstallation. Windows uses a temporary
+install directory and retains MSI and app logs at the path it prints. macOS
+verifies and mounts the DMG, copies the app to a temporary Applications folder,
+launches the bundled binary, and removes the test copy. All three assert that
+Gossip initializes and prints its `help` output. Also launch Gossip normally
+from the desktop to check the GUI, shortcuts, and OS security prompts; these
+headless tests do not cover those or upgrade behavior. For desktop scenarios,
+[seed a read-only identity](../docs/COMMANDS.md#import-a-read-only-identity)
+in a throwaway profile and launch it offline if the scenario does not need relays.
+
 ## Manual release process
 
 ## Phase 1 - Test and stabilize the codebase
