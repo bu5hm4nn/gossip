@@ -15,6 +15,24 @@ You can see the details of a particular command with `gossip help <command>`.
 
 Gossip logging goes to stderr, while command output goes to stdout.
 
+## Import a read-only identity
+
+`gossip import_public_key <npub-or-hex>` saves a public key to the current
+profile and exits without starting the GUI. It does not grant signing access
+or replace an existing private key or remote signer. Use `gossip keys` to
+check the imported identity.
+
+For a desktop test, create a fresh directory and use it for both commands:
+
+```sh
+export GOSSIP_DIR="$(mktemp -d)"
+export GOSSIP_PROFILE=installer-test
+gossip import_public_key '<npub-or-hex>'
+gossip offline
+```
+
+Run this in a separate shell so normal launches keep using your usual profile.
+
 ## Commands that launch the GUI program
 
 ### login

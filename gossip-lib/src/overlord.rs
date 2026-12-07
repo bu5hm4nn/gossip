@@ -686,7 +686,11 @@ impl Overlord {
                 Self::import_priv(privkey, password).await?;
             }
             ToOverlordMessage::ImportPub(pubstr) => {
-                Self::import_pub(pubstr)?;
+                tokio::spawn(async move {
+                    if let Err(err) = GLOBALS.identity.import_public_key(&pubstr).await {
+                        GLOBALS.status_queue.write().write(err.to_string());
+                    }
+                });
             }
             ToOverlordMessage::LoadImageToCopy(url) => {
                 self.load_image_to_copy(url).await?;
@@ -1691,23 +1695,6 @@ impl Overlord {
                 GLOBALS.client_identity.generate_private_key(&password)?;
                 password.zeroize();
             }
-        }
-
-        Ok(())
-    }
-
-    /// Import a public key only (npub or hex)
-    pub fn import_pub(pubstr: String) -> Result<(), Error> {
-        let maybe_pk1 = PublicKey::try_from_bech32_string(pubstr.trim(), true);
-        let maybe_pk2 = PublicKey::try_from_hex_string(pubstr.trim(), true);
-        if maybe_pk1.is_err() && maybe_pk2.is_err() {
-            GLOBALS
-                .status_queue
-                .write()
-                .write("Public key not recognized.".to_owned());
-        } else {
-            let pubkey = maybe_pk1.unwrap_or_else(|_| maybe_pk2.unwrap());
-            GLOBALS.identity.set_public_key(pubkey)?;
         }
 
         Ok(())
