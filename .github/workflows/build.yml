@@ -16,7 +16,7 @@ jobs:
   plan:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      contains(fromJSON('["build:linux", "build:macos", "build:windows", "build:windows-lld"]'), github.event.label.name)
+      contains(fromJSON('["build:linux", "build:macos", "build:windows", "build:windows-arm64", "build:windows-lld"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
@@ -38,6 +38,7 @@ jobs:
               build:linux) platforms='["linux"]' ;;
               build:macos) platforms='["macos"]' ;;
               build:windows|build:windows-lld) platforms='["windows"]' ;;
+              build:windows-arm64) platforms='["windows-arm64"]' ;;
               *) exit 1 ;;
             esac
           else
@@ -54,7 +55,7 @@ jobs:
                 echo 'The tag must point at the selected default-branch commit.' >&2; exit 1;
               }
             fi
-            platforms='["linux","macos","windows"]'
+            platforms='["linux","macos","windows","windows-arm64"]'
           fi
           printf 'platforms=%s\n' "$platforms" >> "$GITHUB_OUTPUT"
 
@@ -64,25 +65,17 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-26","windows":"windows-11-arm"}')[matrix.platform] }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","macos":"macos-26","windows":"windows-2025-vs2026","windows-arm64":"windows-11-arm"}')[matrix.platform] }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set build inputs
+      - name: Confirm checkout matches the event commit
         shell: bash
-        run: |
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          epoch=$(git show -s --format=%ct HEAD)
-          printf 'SOURCE_DATE_EPOCH=%s\nGOSSIP_BUILD_COMMIT=%s\n' "$epoch" "$GITHUB_SHA" >> "$GITHUB_ENV"
-          mkdir -p dist
-          printf 'source=%s\nsource-date-epoch=%s\nrunner-image=%s\nplatform=%s\nfeatures=lang-cjk\n' \
-            "$GITHUB_SHA" "$epoch" "${ImageVersion:-unknown}" "$RUNNER_OS/$RUNNER_ARCH" > dist/build-inputs.txt
+        run: '[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]'
       - name: Build Debian package
         if: matrix.platform == 'linux'
-        run: |
-          bash packaging/debian/deb.sh dist
-          (cd dist && sha512sum -- *.deb > payload.sha512)
+        run: cargo package-release --out dist/linux
       - name: Build Apple Silicon and Intel disk images
         if: matrix.platform == 'macos'
         shell: bash
@@ -90,20 +83,14 @@ jobs:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: |
           [[ "$(uname -m)" == arm64 ]]
-          mkdir -p dist/macos dist/macos-intel
-          cp dist/build-inputs.txt dist/macos/build-inputs.txt
-          cp dist/build-inputs.txt dist/macos-intel/build-inputs.txt
-          bash packaging/macos/build_macos.sh dist/macos arm64
-          bash packaging/macos/build_macos.sh dist/macos-intel x86_64
-      - name: Prepare Windows MSVC 14.44 cross-tools
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: ./packaging/windows/prepare-ci-toolchain.ps1
-      - name: Build Windows ARM64 and x64 MSIs
-        if: matrix.platform == 'windows'
+          cargo package-release --out dist/macos
+          cargo package-release --target macos-x86_64 --out dist/macos-intel
+      - name: Build native Windows MSI
+        if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         env:
           GOSSIP_WIX_EULA: ${{ vars.GOSSIP_WIX_EULA }}
+          WINDOWS_PLATFORM: ${{ matrix.platform }}
           CAPTURE_LLD: ${{ github.event_name == 'pull_request' && github.event.label.name == 'build:windows-lld' }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -113,20 +100,23 @@ jobs:
           $tools = Join-Path $env:RUNNER_TEMP gossip-tools
           dotnet tool install --tool-path $tools --version 7.0.1 wix
           $env:Path = "$tools;$env:Path"
-          dotnet --info | Add-Content dist/build-inputs.txt
-          wix --version | Add-Content dist/build-inputs.txt
-          $targets = @(@{ Architecture = 'arm64'; Name = 'windows-arm64' }, @{ Architecture = 'x64'; Name = 'windows' })
+          $dotnetInfo = dotnet --info
+          $wixVersion = wix --version
+          $expectedArch = if ($env:WINDOWS_PLATFORM -eq 'windows-arm64') { 'ARM64' } else { 'X64' }
+          if ($env:RUNNER_ARCH -ne $expectedArch) { throw "Expected a native $expectedArch runner." }
           if ($env:CAPTURE_LLD -eq 'true') {
-            $targets = @(@{ Architecture = 'x64'; Name = 'windows' })
             $env:LLD_REPRODUCE = Join-Path $env:RUNNER_TEMP 'gossip-x64-link.tar'
           }
-          foreach ($target in $targets) {
-            $output = Join-Path dist $target.Name
-            New-Item -ItemType Directory -Path $output -Force | Out-Null
-            Copy-Item dist/build-inputs.txt $output
-            # Isolate each target's Visual Studio developer environment.
-            & pwsh -NoProfile -NonInteractive -File packaging/windows/build_msi.ps1 -OutputDirectory $output -Architecture $target.Architecture
-          }
+          $output = Join-Path dist $env:WINDOWS_PLATFORM
+          cargo package-release --out $output
+          Add-Content -LiteralPath (Join-Path $output 'build-inputs.txt') -Value ($dotnetInfo + "WiX $wixVersion")
+      - name: Record runner metadata
+        shell: bash
+        run: |
+          for receipt in dist/*/build-inputs.txt; do
+            grep -Fx "source=$GITHUB_SHA" "$receipt"
+            printf 'runner-image=%s\nplatform=%s\n' "${ImageVersion:-unknown}" "$RUNNER_OS/$RUNNER_ARCH" >> "$receipt"
+          done
       - name: Upload x64 link reproducer
         if: matrix.platform == 'windows' && github.event_name == 'pull_request' && github.event.label.name == 'build:windows-lld'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -161,14 +151,16 @@ jobs:
           shopt -s nullglob
           for platform in linux macos macos-intel windows windows-arm64; do
             case "$platform" in
-              linux) dir=candidates/package-linux; ext=deb ;;
+              linux) dir=candidates/package-linux/linux; ext=deb ;;
               macos|macos-intel) dir="candidates/package-macos/$platform"; ext=dmg ;;
-              windows|windows-arm64) dir="candidates/package-windows/$platform"; ext=msi ;;
+              windows|windows-arm64) dir="candidates/package-$platform/$platform"; ext=msi ;;
             esac
             installers=("$dir/"*."$ext")
             [[ ${#installers[@]} -eq 1 ]] || {
               echo "Expected exactly one .$ext installer for $platform." >&2; exit 1;
             }
+            grep -Fx "source=$GITHUB_SHA" "$dir/build-inputs.txt"
+            (cd "$dir" && sha512sum -c SHA512SUMS.txt)
             cp "${installers[0]}" release/
             cp "$dir/payload.sha512" "release/$platform-payload.sha512"
             cp "$dir/build-inputs.txt" "release/$platform-build.txt"

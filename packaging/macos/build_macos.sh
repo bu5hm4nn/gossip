@@ -2,21 +2,49 @@
 set -euo pipefail
 umask 022
 
-root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-output=${1:-$(dirname "$0")}
-mkdir -p "$output"
-output=$(cd "$output" && pwd)
-cd "$root"
-export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}
-
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+check_only=false
+if [[ ${1:-} == --check ]]; then check_only=true; shift; fi
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
     export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
 fi
-xcode_version=$(xcodebuild -version)
-sdk_version=$(xcrun --sdk macosx --show-sdk-version)
-if [[ "$xcode_version" != $'Xcode 26.3\nBuild version 17C529' || "$sdk_version" != 26.2 ]]; then
+read_xcode_versions() {
+    xcode_version=$(xcodebuild -version) && sdk_version=$(xcrun --sdk macosx --show-sdk-version)
+}
+
+pinned_xcode() {
+    [[ "$xcode_version" == $'Xcode 26.3\nBuild version 17C529' && "$sdk_version" == 26.2 ]]
+}
+
+if $check_only; then
+    source "$(dirname "$0")/../check-tools.sh"
+    if [[ $(uname -m) == arm64 && $(sysctl -n sysctl.proc_translated 2>/dev/null || true) != 1 ]]; then
+        printf '[ok] Native Apple Silicon shell\n'
+    else
+        check_requirement 'Native Apple Silicon shell' 'Use an ARM64 macOS host and disable Rosetta for your terminal.' false
+    fi
+    check_cargo
+    check_executable git 'Install Git and put it on PATH.'
+    check_executable rustup 'Install rustup and put it on PATH.'
+    check_requirement 'Python 3.11+' 'Install Python 3.11 or later and put python3 on PATH.' python3 -c 'import tomllib'
+    for tool in curl tar make hdiutil shasum lipo nm plutil; do
+        check_executable "$tool" 'Restore the standard macOS/Xcode tools on PATH.'
+    done
+    if read_xcode_versions >/dev/null 2>&1 && pinned_xcode; then
+        printf '[ok] Xcode 26.3 (17C529), macOS SDK 26.2\n'
+        check_requirement 'Xcode first-launch setup' 'Complete Xcode first-launch setup.' xcodebuild -checkFirstLaunchStatus
+        check_requirement 'Xcode Clang' 'Install the selected Xcode command-line components.' xcrun --find clang
+    else
+        check_requirement 'Xcode / SDK' 'Install and select Xcode 26.3 (17C529), SDK 26.2, via DEVELOPER_DIR.' false
+    fi
+    finish_preflight
+    exit
+fi
+
+if ! read_xcode_versions; then
+    echo 'Install Xcode 26.3 and select it via DEVELOPER_DIR; complete its first-launch setup.' >&2
+    exit 1
+fi
+if ! pinned_xcode; then
     if [[ "${GOSSIP_ALLOW_UNPINNED_XCODE:-}" != 1 ]]; then
         printf 'Release build requires Xcode 26.3 (17C529) and macOS SDK 26.2.\n' >&2
         exit 1
@@ -34,6 +62,14 @@ host_arch=$(uname -m)
 arch=${2:-$host_arch}
 rust_host=$(rust_triple "$host_arch")
 rust_target=$(rust_triple "$arch")
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+output=${1:-$(dirname "$0")}
+mkdir -p "$output"
+output=$(cd "$output" && pwd)
+cd "$root"
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
 rust_bin=$(python3 packaging/install-release-rust.py "$rust_host" "$stage/rustup" --extra-std "$rust_target")
 export PATH="$rust_bin:$PATH"
 {

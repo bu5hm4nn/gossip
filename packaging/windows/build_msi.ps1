@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64'
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
+    [switch]$CheckOnly
 )
 
 $rustTarget = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
@@ -10,35 +11,94 @@ $peMachine = if ($Architecture -eq 'arm64') { 0xaa64 } else { 0x8664 }
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-if ($env:GOSSIP_WIX_EULA -cne 'wix7') {
-    throw 'WiX 7 requires explicit EULA acceptance. See packaging/RELEASE.md.'
+$hostArch = $vsTarget
+$requiredArch = if ($Architecture -eq 'arm64') { 'Arm64' } else { 'X64' }
+$nativeHost = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq $requiredArch -and
+    [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -eq $requiredArch
+. (Join-Path $PSScriptRoot 'release-toolchain.ps1')
+
+function Enter-ReleaseMsvc {
+    $vs = Get-ReleaseVisualStudio $hostArch $Architecture
+    Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$vsTarget -host_arch=$hostArch -winsdk=10.0.26100.0 -vcvars_ver=14.44" | Out-Null
+    $selectedTarget = if ($env:VSCMD_ARG_TGT_ARCH -eq 'x64') { 'amd64' } else { $env:VSCMD_ARG_TGT_ARCH }
+    if ($selectedTarget -ne $vsTarget -or $env:VCToolsVersion -notlike '14.44.*' -or ([string]$env:WindowsSDKVersion).TrimEnd('\') -ne '10.0.26100.0') {
+        throw "Release builds require the MSVC 14.44 $Architecture toolset and Windows SDK 10.0.26100.0."
+    }
+    $sdkRoot = $env:WindowsSdkDir
+    $sdkVersion = ([string]$env:WindowsSDKVersion).TrimEnd('\')
+    foreach ($file in @("Include/$sdkVersion/um/Windows.h", "Lib/$sdkVersion/um/$Architecture/kernel32.lib",
+                       "Lib/$sdkVersion/ucrt/$Architecture/ucrt.lib")) {
+        if (-not $sdkRoot -or -not (Test-Path -LiteralPath (Join-Path $sdkRoot $file) -PathType Leaf)) {
+            throw "Install Windows SDK 10.0.26100.0 headers and $Architecture libraries (missing $file)."
+        }
+    }
 }
 
-$root = git -C $PSScriptRoot rev-parse --show-toplevel
-$stage = New-Item -ItemType Directory -Path ([IO.Path]::Combine([IO.Path]::GetTempPath(), [Guid]::NewGuid().ToString()))
-$output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+function Get-ReleaseClang {
+    $clang = Get-Command clang -CommandType Application | Select-Object -First 1
+    $digest = (Get-FileHash -Algorithm SHA512 -LiteralPath $clang.Source).Hash.ToLowerInvariant()
+    if ($digest -ne '42d093c58309c2387856c7245f8af45bad0fb93fee18e45f533656fd9a210ee758509335a69575aaaae26182a96b39dbc4d82242ac6c4b39a6edd8ac337271db') {
+        throw 'Select the official LLVM 22.1.8 Windows ARM64 build on PATH (see packaging/windows/README.md).'
+    }
+    @{ Version = (& $clang.Source --version); Hash = $digest }
+}
+
+$missing = [Collections.Generic.List[string]]::new()
+function Test-ReleaseRequirement($name, $guidance, [scriptblock]$probe) {
+    try {
+        $result = & $probe
+        if ($CheckOnly) { Write-Host "[ok] $name" }
+        $result
+    } catch {
+        if (-not $CheckOnly) { throw "$name`: $guidance ($($_.Exception.Message))" }
+        $missing.Add("[missing or incompatible] $name`: $guidance")
+    }
+}
+
+$stage = $null
 $originalPath = $env:Path
 $originalRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
-Push-Location $root
 try {
+    Test-ReleaseRequirement "Native Windows $Architecture" "Use Windows $Architecture with native PowerShell and Cargo." {
+        if (-not $nativeHost) { throw "The release MSI uses native $Architecture tools." }
+    }
+    if ($CheckOnly) {
+        Test-ReleaseRequirement 'Cargo' "Install a native $Architecture Rust toolchain with Cargo." {
+            cargo --version | Out-Null
+            if ((rustc -vV) -notcontains "host: $rustTarget") { throw 'Non-native Rust bootstrap toolchain' }
+        }
+    }
+    Test-ReleaseRequirement 'Git' 'Install Git and put it on PATH.' { git --version | Out-Null }
+    Test-ReleaseRequirement 'Python 3.11+' 'Install Python 3.11 or later and put python on PATH.' { python -c 'import tomllib' }
+    Test-ReleaseRequirement 'rustup' 'Install rustup and put it on PATH.' { rustup --version 2>$null | Out-Null }
+    Test-ReleaseRequirement 'WiX 7.0.1' 'Install WiX 7.0.1 with a compatible .NET runtime and put wix on PATH.' {
+        if ((wix --version) -notmatch '^7\.0\.1(?:\+\S+)?$') { throw 'Incorrect WiX version' }
+    }
+    Test-ReleaseRequirement 'WiX license' 'Review and accept the WiX terms, then set $env:GOSSIP_WIX_EULA = ''wix7''.' {
+        if ($env:GOSSIP_WIX_EULA -cne 'wix7') { throw 'WiX terms not accepted' }
+    }
+    if ($nativeHost) {
+        Test-ReleaseRequirement "MSVC 14.44 ($Architecture) and SDK 10.0.26100.0" 'Install the pinned target tools and SDK in Visual Studio 2022 or 2026.' { Enter-ReleaseMsvc }
+    }
+    if ($nativeHost -and $Architecture -eq 'arm64') {
+        $clang = Test-ReleaseRequirement 'Clang 22.1.8 (Windows ARM64)' 'Select the official Windows ARM64 LLVM 22.1.8 on PATH; see packaging/windows/README.md.' { Get-ReleaseClang }
+    }
+    if ($CheckOnly) {
+        if ($missing.Count) { [Console]::Error.WriteLine(($missing -join "`n")); exit 1 }
+        return
+    }
+
+    $root = git -C $PSScriptRoot rev-parse --show-toplevel
+    Push-Location $root
+    $atRoot = $true
     $epoch = $env:SOURCE_DATE_EPOCH
     if (-not $epoch) { $epoch = git show -s --format=%ct HEAD }
     if ($epoch -notmatch '^\d+$') { throw 'Invalid SOURCE_DATE_EPOCH' }
     $fileTime = [DateTimeOffset]::FromUnixTimeSeconds([long]$epoch).UtcDateTime
-    . (Join-Path $PSScriptRoot 'release-toolchain.ps1')
-    $vs = Get-ReleaseVisualStudio
-    $hostArch = if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'arm64' } else { 'amd64' }
-    $rustHost = if ($hostArch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-    Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
-    Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$vsTarget -host_arch=$hostArch -winsdk=10.0.26100.0 -vcvars_ver=14.44"
-    $selectedTarget = if ($env:VSCMD_ARG_TGT_ARCH -eq 'x64') { 'amd64' } else { $env:VSCMD_ARG_TGT_ARCH }
-    if ($selectedTarget -ne $vsTarget -or $env:VCToolsVersion -notlike '14.44.*' -or $env:WindowsSDKVersion.TrimEnd('\') -ne '10.0.26100.0') {
-        throw "Release builds require the MSVC 14.44 $Architecture toolset and Windows SDK 10.0.26100.0."
-    }
-    if ($Architecture -eq 'arm64' -and -not (Get-Command clang -ErrorAction SilentlyContinue)) {
-        throw 'The ARM64 build requires clang on PATH (used by ring).'
-    }
-    $rustBin = python packaging/install-release-rust.py $rustHost (Join-Path $stage.FullName 'rustup') --extra-std $rustTarget
+    $stage = New-Item -ItemType Directory -Path ([IO.Path]::Combine([IO.Path]::GetTempPath(), [Guid]::NewGuid().ToString()))
+    $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
+    $rustBin = python packaging/install-release-rust.py $rustTarget (Join-Path $stage.FullName 'rustup')
     if (-not (Test-Path (Join-Path $rustBin 'rustc.exe'))) { throw 'Verified Rust compiler missing' }
     $env:Path = "$rustBin;$env:Path"
     $inputs = Join-Path $output 'build-inputs.txt'
@@ -50,9 +110,8 @@ try {
         "$tool version=$version sha512=$digest" | Add-Content $inputs
     }
     if ($Architecture -eq 'arm64') {
-        $clang = (Get-Command clang -CommandType Application | Select-Object -First 1).Source
-        & $clang --version | Add-Content $inputs
-        "clang.exe sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $clang).Hash.ToLowerInvariant())" | Add-Content $inputs
+        $clang.Version | Add-Content $inputs
+        "clang.exe sha512=$($clang.Hash)" | Add-Content $inputs
     }
     & (Join-Path $rustBin 'rustc.exe') -vV | Add-Content $inputs
 
@@ -73,7 +132,7 @@ try {
     # Use the verified Rust toolchain's LLD on both targets, with fixed
     # parallelism and reproducible PE metadata. We do not ship a PDB.
     $sysroot = & (Join-Path $rustBin 'rustc.exe') --print sysroot
-    $lld = Join-Path $sysroot "lib/rustlib/$rustHost/bin/rust-lld.exe"
+    $lld = Join-Path $sysroot "lib/rustlib/$rustTarget/bin/rust-lld.exe"
     if (-not (Test-Path -LiteralPath $lld -PathType Leaf)) { throw 'Verified Rust linker missing.' }
     "rust-lld.exe sha512=$((Get-FileHash -Algorithm SHA512 -LiteralPath $lld).Hash.ToLowerInvariant())" | Add-Content $inputs
     foreach ($name in @('libcmt.lib', 'msvcrt.lib', 'vcruntime.lib', 'ucrt.lib', 'kernel32.lib')) {
@@ -138,8 +197,8 @@ try {
     python (Join-Path $PSScriptRoot 'normalize_msi.py') $msi $epoch
     Move-Item -LiteralPath $msi -Destination $output -Force
 } finally {
-    Pop-Location
+    if ($atRoot) { Pop-Location }
     $env:Path = $originalPath
     $env:CARGO_ENCODED_RUSTFLAGS = $originalRustFlags
-    Remove-Item -LiteralPath $stage.FullName -Recurse -Force
+    if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
 }

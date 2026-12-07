@@ -1,2 +1,5 @@
 [build]
 rustflags = ["--cfg", "tokio_unstable"]
+
+[alias]
+package-release = "run --quiet --locked --manifest-path packaging/xtask/Cargo.toml --"
