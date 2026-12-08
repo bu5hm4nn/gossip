@@ -104,9 +104,11 @@ impl UserIdentity {
     /// Persist a watch-only identity and finish reindexing before returning.
     pub async fn import_public_key(&self, input: &str) -> Result<(), Error> {
         let input = input.trim();
-        let public_key = PublicKey::try_from_bech32_string(input, true)
-            .or_else(|_| PublicKey::try_from_hex_string(input, true))
-            .map_err(|_| -> Error { ErrorKind::KeyInvalid.into() })?;
+        let public_key = match PublicKey::try_from_bech32_string(input, true) {
+            Ok(public_key) => public_key,
+            Err(_) => PublicKey::try_from_hex_string(input, true)
+                .map_err(|_| -> Error { ErrorKind::KeyInvalid.into() })?,
+        };
         {
             let mut identity = self.inner.write_arc();
             if matches!(*identity, Identity::Private(_) | Identity::Remote(_)) {
