@@ -190,7 +190,7 @@ try {
     $msi = Join-Path $stage.FullName "gossip-$version-$flavor-windows-$fileArch.msi"
     Push-Location $stage.FullName
     try {
-        wix build -acceptEula wix7 -arch $Architecture -pdbtype none gossip.wxs -o $msi
+        wix build -acceptEula wix7 -arch $Architecture -d "RuntimeArchitecture=$Architecture" -pdbtype none gossip.wxs -o $msi
     } finally {
         Pop-Location
     }

@@ -20,6 +20,13 @@ The underlying `build_msi.ps1` script sets the MSI version and product code
 without editing the WiX template.
 
 To install, double-click the MSI or run `msiexec /i path\to\gossip.msi`.
+Gossip requires the Microsoft Visual C++ Redistributable for the installer's
+architecture: [x64](https://aka.ms/vc14/vc_redist.x64.exe) or
+[ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). If the MSI reports a missing
+prerequisite, install the redistributable and rerun the MSI. If an older preview
+is already installed and Windows reports `VCRUNTIME140.dll` missing, install
+the redistributable and launch Gossip again; no MSI reinstall is needed.
+
 To uninstall, use **Settings → Apps → Installed apps**, or run
 `msiexec /x path\to\gossip.msi` with the same MSI.
 
