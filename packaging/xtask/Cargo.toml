@@ -1,0 +1,8 @@
+[package]
+name = "gossip-release"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Keep this bootstrap command independent of Gossip's build dependencies.
+[workspace]

@@ -101,10 +101,23 @@ impl UserIdentity {
         Ok(())
     }
 
-    pub(crate) fn set_public_key(&self, public_key: PublicKey) -> Result<(), Error> {
-        *self.inner.write_arc() = Identity::Public(public_key);
-        self.on_keychange()?;
-        Ok(())
+    /// Persist a watch-only identity and finish reindexing before returning.
+    pub async fn import_public_key(&self, input: &str) -> Result<(), Error> {
+        let input = input.trim();
+        let public_key = match PublicKey::try_from_bech32_string(input, true) {
+            Ok(public_key) => public_key,
+            Err(_) => PublicKey::try_from_hex_string(input, true)
+                .map_err(|_| -> Error { ErrorKind::KeyInvalid.into() })?,
+        };
+        {
+            let mut identity = self.inner.write_arc();
+            if matches!(*identity, Identity::Private(_) | Identity::Remote(_)) {
+                return Err(ErrorKind::PublicKeyImportWouldReplaceSigner.into());
+            }
+            *identity = Identity::Public(public_key);
+        }
+        self.on_change()?;
+        GLOBALS.db().rebuild_event_tags_index(None).await
     }
 
     pub(crate) fn clear_public_key(&self) -> Result<(), Error> {

@@ -686,7 +686,11 @@ impl Overlord {
                 Self::import_priv(privkey, password).await?;
             }
             ToOverlordMessage::ImportPub(pubstr) => {
-                Self::import_pub(pubstr)?;
+                tokio::spawn(async move {
+                    if let Err(err) = GLOBALS.identity.import_public_key(&pubstr).await {
+                        GLOBALS.status_queue.write().write(err.to_string());
+                    }
+                });
             }
             ToOverlordMessage::LoadImageToCopy(url) => {
                 self.load_image_to_copy(url).await?;
@@ -1122,7 +1126,7 @@ impl Overlord {
             .upload(file, base_url, hash, mime, metadata.len())
             .await;
         if let Ok(ref bd) = result {
-            println!("UPLOADED:  {} -> {}", pathbuf.display(), &bd.url);
+            println!("UPLOADED:  {} -> {}", pathbuf.display(), bd.url);
         }
         GLOBALS.blossom_uploads.insert(pathbuf, result);
 
@@ -1691,23 +1695,6 @@ impl Overlord {
                 GLOBALS.client_identity.generate_private_key(&password)?;
                 password.zeroize();
             }
-        }
-
-        Ok(())
-    }
-
-    /// Import a public key only (npub or hex)
-    pub fn import_pub(pubstr: String) -> Result<(), Error> {
-        let maybe_pk1 = PublicKey::try_from_bech32_string(pubstr.trim(), true);
-        let maybe_pk2 = PublicKey::try_from_hex_string(pubstr.trim(), true);
-        if maybe_pk1.is_err() && maybe_pk2.is_err() {
-            GLOBALS
-                .status_queue
-                .write()
-                .write("Public key not recognized.".to_owned());
-        } else {
-            let pubkey = maybe_pk1.unwrap_or_else(|_| maybe_pk2.unwrap());
-            GLOBALS.identity.set_public_key(pubkey)?;
         }
 
         Ok(())
@@ -3046,7 +3033,7 @@ impl Overlord {
                 }
 
                 // Get the most recent seen_on
-                seen_on.sort_by(|a, b| a.1.cmp(&b.1));
+                seen_on.sort_by_key(|a| a.1);
                 seen_on.pop().unwrap().0
             };
 
@@ -3447,15 +3434,13 @@ impl Overlord {
 
             tracing::debug!(target: "client", "post_event_and_wait_for_result...");
 
-            let lockable = GLOBALS.identity.inner_lockable()
+            let lockable = GLOBALS
+                .identity
+                .inner_lockable()
                 .ok_or(Error::from("identity not available for relay test"))?;
 
             let posted_outbox = match conn
-                .post_event_and_wait_for_result(
-                    outbox_event.clone(),
-                    timeout,
-                    Some(lockable),
-                )
+                .post_event_and_wait_for_result(outbox_event.clone(), timeout, Some(lockable))
                 .await
             {
                 Ok((true, _)) => RelayTestResult::Pass,
@@ -3544,15 +3529,13 @@ impl Overlord {
         let fetched_inbox = {
             tracing::debug!(target: "client", "Testing posting to the outbox as ourselves");
 
-            let lockable = GLOBALS.identity.inner_lockable()
+            let lockable = GLOBALS
+                .identity
+                .inner_lockable()
                 .ok_or(Error::from("identity not available for relay test"))?;
 
             match conn
-                .subscribe_and_wait_for_events(
-                    inbox_filter.clone(),
-                    timeout,
-                    Some(lockable),
-                )
+                .subscribe_and_wait_for_events(inbox_filter.clone(), timeout, Some(lockable))
                 .await
             {
                 Ok(events) => {

@@ -39,6 +39,7 @@ pub enum ErrorKind {
     Nostr(Box<nostr_types::Error>),
     NoPrivateKey,
     NoPublicKey,
+    PublicKeyImportWouldReplaceSigner,
     NoRelay,
     NotAPersonListEvent,
     NoSlotsRemaining,
@@ -147,6 +148,9 @@ impl std::fmt::Display for ErrorKind {
             Nostr(e) => write!(f, "Nostr: {e}"),
             NoPrivateKey => write!(f, "No private key is available."),
             NoPublicKey => write!(f, "No public key identity available."),
+            PublicKeyImportWouldReplaceSigner => {
+                write!(f, "A public key cannot replace an existing signing identity.")
+            }
             NoRelay => write!(f, "Could not determine a relay to use."),
             NotAPersonListEvent => write!(f, "Not a person list event"),
             NoSlotsRemaining => write!(f, "No custom list slots remaining."),

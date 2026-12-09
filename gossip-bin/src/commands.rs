@@ -25,7 +25,7 @@ impl Command {
     }
 }
 
-const COMMANDS: [Command; 53] = [
+const COMMANDS: &[Command] = &[
     Command {
         cmd: "oneshot",
         usage_params: "{depends}",
@@ -140,6 +140,11 @@ const COMMANDS: [Command; 53] = [
         cmd: "import_encrypted_private_key",
         usage_params: "<ncryptsec>",
         desc: "import encrypted private key",
+    },
+    Command {
+        cmd: "import_public_key",
+        usage_params: "<npub-or-hex>",
+        desc: "import a read-only identity without replacing a signing identity",
     },
     Command {
         cmd: "import_event",
@@ -332,6 +337,7 @@ pub async fn handle_command(mut args: env::Args) -> Result<bool, Error> {
         "giftwraps" => giftwraps(command).await?,
         "help" => help(command, args)?,
         "import_encrypted_private_key" => import_encrypted_private_key(command, args)?,
+        "import_public_key" => import_public_key(command, args).await?,
         "import_event" => import_event(command, args).await?,
         "keys" => keys()?,
         "login" => {
@@ -916,6 +922,13 @@ pub fn import_encrypted_private_key(cmd: Command, mut args: env::Args) -> Result
     Ok(())
 }
 
+async fn import_public_key(cmd: Command, mut args: env::Args) -> Result<(), Error> {
+    let (Some(key), None) = (args.next(), args.next()) else {
+        return cmd.usage("Expected exactly one public key.".into());
+    };
+    GLOBALS.identity.import_public_key(&key).await
+}
+
 pub async fn import_event(cmd: Command, mut args: env::Args) -> Result<(), Error> {
     let event = match args.next() {
         Some(json) => {
@@ -1314,7 +1327,7 @@ pub fn reaction_stats(_cmd: Command, mut _args: env::Args) -> Result<(), Error> 
             .or_insert(1);
     }
     let mut reactions: Vec<(String, usize)> = reactions.drain().collect();
-    reactions.sort_by(|a, b| b.1.cmp(&a.1));
+    reactions.sort_by_key(|a| std::cmp::Reverse(a.1));
     for (reaction, count) in reactions {
         println!("{} {}", count, reaction);
     }

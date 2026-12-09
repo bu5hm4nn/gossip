@@ -2,6 +2,11 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Codepage="1252" Manufacturer="Gossip" ProductCode="{fe65523d-ba6a-4376-b0aa-2e0959ec9332}" Language="1033" Name="Gossip" Version="0.14.0" UpgradeCode="{F1794F78-CFB1-4056-A1F7-DA48B956456C}" InstallerVersion="200">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Gossip is already installed." />
+    <Property Id="GOSSIP_VC_RUNTIME_INSTALLED" Secure="yes">
+      <RegistrySearch Id="GossipVCRuntime" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\$(RuntimeArchitecture)" Name="Installed" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition='Installed OR GOSSIP_VC_RUNTIME_INSTALLED = "#1"'
+            Message="Gossip requires the Microsoft Visual C++ Redistributable ($(RuntimeArchitecture)). Open https://aka.ms/vc14/vc_redist.$(RuntimeArchitecture).exe in your browser, install it, then run the Gossip installer again." />
     <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramFilesFolder">
       <Directory Id="Gossip" Name="Gossip">

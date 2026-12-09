@@ -12,8 +12,7 @@ mod ui;
 mod unsaved_settings;
 
 use gossip_lib::{Error, RunState, GLOBALS};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::{env, thread};
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 use tracing_subscriber::prelude::*;
@@ -97,25 +96,8 @@ fn main() -> Result<(), Error> {
         .block_on(async { gossip_lib::init(rapid, args.len() > 0).await })?;
 
     // If we were handed a command, execute the command and (usually) return
-    let exit: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-    let exit2 = exit.clone();
-    if args.len() > 0 {
-        GLOBALS.runtime.block_on(async {
-            let exit = match commands::handle_command(args).await {
-                Err(e) => {
-                    println!("{}", e);
-                    true
-                }
-                Ok(exit) => exit,
-            };
-            if exit {
-                exit2.store(true, Ordering::Relaxed);
-            }
-        });
-
-        if exit.load(Ordering::Relaxed) {
-            return Ok(());
-        }
+    if args.len() > 0 && GLOBALS.runtime.block_on(commands::handle_command(args))? {
+        return Ok(());
     }
 
     // We run our main async code on a separate thread, not just a

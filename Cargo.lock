@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "gossip"
-version = "0.15.0-unstable"
+version = "0.15.0"
 dependencies = [
  "bech32",
  "blurhash",
@@ -2505,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "gossip-cache"
-version = "0.15.0-unstable"
+version = "0.15.0"
 dependencies = [
  "gossip-lib",
  "nostr-types",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "gossip-lib"
-version = "0.15.0-unstable"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "bech32",
