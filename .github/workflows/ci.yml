@@ -26,5 +26,18 @@ jobs:
           toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Enforce Clippy
-        run: cargo clippy --locked --release --all-targets -- -D warnings
+      - name: Reject Cargo, Rust, and Clippy warnings
+        shell: bash
+        env:
+          # Dependency future-compatibility reports are advisory, not workspace warnings.
+          CARGO_FUTURE_INCOMPAT_REPORT_FREQUENCY: never
+        run: |
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          cargo clippy --locked --release --all-targets --color never -- -D warnings 2>&1 | tee "$log"
+          # -D warnings covers rustc and Clippy, but not warnings from Cargo itself.
+          if grep -q '^warning:' "$log"; then
+            echo 'CI does not allow build warnings.' >&2
+            exit 1
+          fi
