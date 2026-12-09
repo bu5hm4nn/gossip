@@ -17,8 +17,18 @@ pub(super) fn update(app: &mut GossipUi, ctx: &Context, _frame: &mut eframe::Fra
     });
 
     ui.horizontal(|ui| {
-        ui.checkbox(&mut app.unsaved_settings.load_media, "Fetch Media").on_hover_text("If disabled, no new media will be fetched, but cached media will still display. Takes effect on save.");
-        reset_button!(app, ui, load_media);
+        ui.checkbox(&mut app.unsaved_settings.net_load_media, "Fetch Media").on_hover_text("If disabled, no new media will be fetched, but cached media will still display. Takes effect on save.");
+        reset_button!(app, ui, net_load_media);
+    });
+
+    ui.horizontal(|ui| {
+        if !app.unsaved_settings.net_load_media {
+            ui.disable();
+        }
+        ui.add_space(3.0_f32);
+        ui.label("\u{2570}");
+        ui.checkbox(&mut app.unsaved_settings.net_load_media_prefer_streaming, "Prefer Streaming").on_hover_text("Stream supported videos after Play if there is no fresh cached copy. Videos with a declared SHA-256 checksum are verified before playback. Takes effect on save.");
+        reset_button!(app, ui, net_load_media_prefer_streaming);
     });
 
     ui.horizontal(|ui| {

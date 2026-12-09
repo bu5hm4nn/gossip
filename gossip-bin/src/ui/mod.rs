@@ -46,6 +46,10 @@ mod search;
 mod seen;
 mod settings;
 mod theme;
+#[cfg(feature = "egui-video")]
+mod video_playback;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod web_videos;
 mod widgets;
 mod wizard;
 mod you;
@@ -54,8 +58,6 @@ use crate::about::About;
 use crate::ui::seen::Seen;
 pub use crate::ui::theme::{Theme, ThemeVariant};
 use crate::unsaved_settings::UnsavedSettings;
-#[cfg(feature = "video-ffmpeg")]
-use core::cell::RefCell;
 use eframe::egui;
 use eframe::egui::vec2;
 use eframe::egui::FontId;
@@ -65,8 +67,8 @@ use egui::{
     RichText, ScrollArea, Sense, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use egui_file_dialog::FileDialog;
-#[cfg(feature = "video-ffmpeg")]
-use egui_video::{AudioDevice, Player};
+#[cfg(feature = "egui-video")]
+use egui_video::VideoContext;
 use egui_winit::egui::Rect;
 use egui_winit::egui::Response;
 use egui_winit::egui::ViewportBuilder;
@@ -81,6 +83,8 @@ use nostr_types::RelayUrl;
 use nostr_types::{
     EventKind, FileMetadata, Id, Metadata, MilliSatoshi, Profile, PublicKey, UncheckedUrl, Url,
 };
+#[cfg(feature = "egui-video")]
+use video_playback::{VideoEntry, VideoKey};
 use widgets::ModalEntry;
 
 use std::collections::{HashMap, HashSet};
@@ -431,13 +435,17 @@ impl DraftData {
 }
 
 struct GossipUi {
-    #[cfg(feature = "video-ffmpeg")]
-    audio_device: Option<AudioDevice>,
-    #[cfg(feature = "video-ffmpeg")]
-    video_players: HashMap<Url, Rc<RefCell<egui_video::Player>>>,
-    // dismissed libsdl2 warning
-    #[cfg(feature = "video-ffmpeg")]
-    warn_no_libsdl2_dismissed: bool,
+    #[cfg(feature = "egui-video")]
+    video_players: video_playback::VideoPlayers<VideoKey, VideoEntry>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    web_videos: web_videos::WebVideos,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "egui-video"))]
+    legacy_direct_video: bool,
+    #[cfg(feature = "egui-video")]
+    video_context: Option<VideoContext>,
+    // Retain intrinsic dimensions after an offscreen player is released.
+    #[cfg(feature = "egui-video")]
+    video_sizes: HashMap<Url, Vec2>,
 
     // Rendering
     next_frame: Instant,
@@ -670,17 +678,13 @@ impl GossipUi {
             )
         };
 
-        #[cfg(feature = "video-ffmpeg")]
-        let audio_device = {
-            let mut device = None;
-            if let Ok(init) = sdl2::init() {
-                if let Ok(audio) = init.audio() {
-                    if let Ok(dev) = egui_video::init_audio_device(&audio) {
-                        device = Some(dev);
-                    }
-                }
+        #[cfg(feature = "egui-video")]
+        let video_context = match VideoContext::new(cctx) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                tracing::warn!(%error, "Inline video unavailable");
+                None
             }
-            device
         };
 
         // start with a fallback DPI here, unless we are overriding anyways
@@ -747,12 +751,16 @@ impl GossipUi {
         }));
 
         GossipUi {
-            #[cfg(feature = "video-ffmpeg")]
-            audio_device,
-            #[cfg(feature = "video-ffmpeg")]
-            video_players: HashMap::new(),
-            #[cfg(feature = "video-ffmpeg")]
-            warn_no_libsdl2_dismissed: false,
+            #[cfg(feature = "egui-video")]
+            video_players: video_playback::VideoPlayers::default(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            web_videos: web_videos::WebVideos::new(),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "egui-video"))]
+            legacy_direct_video: std::env::var_os("GOSSIP_LEGACY_DIRECT_VIDEO").is_some(),
+            #[cfg(feature = "egui-video")]
+            video_sizes: HashMap::new(),
+            #[cfg(feature = "egui-video")]
+            video_context,
             next_frame: Instant::now(),
             override_dpi,
             override_dpi_value,
@@ -899,7 +907,7 @@ impl GossipUi {
                 // Within the wizard we don't need to do history or
                 // special handling. But we do need to fall through
                 // to clearing passwords.
-                self.page = page;
+                self.change_view(ctx, page);
             } else {
                 tracing::trace!("PUSHING HISTORY: {:?}", &self.page);
                 self.history.push(self.page.clone());
@@ -932,7 +940,20 @@ impl GossipUi {
         }
     }
 
+    fn change_view(&mut self, ctx: &Context, page: Page) {
+        if self.page != page {
+            #[cfg(feature = "egui-video")]
+            self.video_players.leave_view();
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            self.web_videos.close_page();
+            self.page = page;
+            // Render destination videos on a fresh pass, not in the old view's render stack.
+            ctx.request_repaint();
+        }
+    }
+
     fn set_page_inner(&mut self, ctx: &Context, page: Page) {
+        self.change_view(ctx, page.clone());
         // Setting the page often requires some associated actions:
         match &page {
             Page::Feed(feed_kind) => {
@@ -1023,8 +1044,6 @@ impl GossipUi {
 
         // clear some search state
         GLOBALS.events_being_searched_for.write().clear();
-
-        self.page = page;
     }
 
     fn bottom_panel(&mut self, ctx: &Context) {
@@ -1787,56 +1806,9 @@ impl GossipUi {
         }
     }
 
-    #[cfg(feature = "video-ffmpeg")]
-    pub fn try_get_player(
-        &mut self,
-        ctx: &Context,
-        url: Url,
-        volatile: bool,
-        file_metadata: Option<&FileMetadata>,
-    ) -> MediaLoadingResult<Rc<RefCell<egui_video::Player>>> {
-        // Do not keep retrying if failed
-        if let Some(failure) = GLOBALS.media.has_failed(&url.to_unchecked_url()) {
-            return MediaLoadingResult::Failed(failure);
-        }
-
-        // see if we already have a player for this video
-        if let Some(player) = self.video_players.get(&url) {
-            return MediaLoadingResult::Ready(player.to_owned());
-        }
-
-        match GLOBALS.media.get_data(&url, volatile, file_metadata) {
-            MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
-            MediaLoadingResult::Loading => MediaLoadingResult::Loading,
-            MediaLoadingResult::Ready(bytes) => {
-                if let Ok(player) = Player::new_from_bytes(ctx, &bytes) {
-                    if let Some(audio) = &mut self.audio_device {
-                        if let Ok(player) = player.with_audio(audio) {
-                            let player_ref = Rc::new(RefCell::new(player));
-                            self.video_players.insert(url.clone(), player_ref.clone());
-                            MediaLoadingResult::Ready(player_ref)
-                        } else {
-                            let failure = "Player setup with audio failed".to_owned();
-                            GLOBALS
-                                .media
-                                .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                            MediaLoadingResult::Failed(failure)
-                        }
-                    } else {
-                        let player_ref = Rc::new(RefCell::new(player));
-                        self.video_players.insert(url.clone(), player_ref.clone());
-                        MediaLoadingResult::Ready(player_ref)
-                    }
-                } else {
-                    let failure = "Player setup failed".to_owned();
-                    GLOBALS
-                        .media
-                        .set_has_failed(&url.to_unchecked_url(), failure.clone());
-                    MediaLoadingResult::Failed(failure)
-                }
-            }
-            MediaLoadingResult::Failed(s) => MediaLoadingResult::Failed(s),
-        }
+    #[cfg(feature = "egui-video")]
+    fn suppress_video_for_pass(&mut self, url: &Url) {
+        self.video_players.suppress_where(|key| key.url() == url);
     }
 
     pub fn show_qr(&mut self, ui: &mut Ui, key: &str) {
@@ -2215,6 +2187,31 @@ impl eframe::App for GossipUi {
     // We also have to schedule repaints when something changes with things like
     // ctx.schedule_repaint()
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        #[cfg(feature = "egui-video")]
+        {
+            if let Some(video) = &self.video_context {
+                video.begin_frame();
+            }
+            self.video_players.begin_pass();
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        self.web_videos.begin_pass();
+        self.update_ui(ctx, frame);
+        // Also runs when login, migration, prune, wizard, or shutdown takes over the UI.
+        #[cfg(feature = "egui-video")]
+        {
+            self.video_players.finish_pass();
+            // Settings or runstate may change after a player was rendered this pass.
+            self.video_players
+                .stop_where(|_, entry| !entry.acquisition.is_allowed());
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        self.web_videos.finish_pass(ctx, frame);
+    }
+}
+
+impl GossipUi {
+    fn update_ui(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         // Run only on first frame
         if self.frame_count == 0 {
             // Initialize scaling, now that we have a Viewport
@@ -2418,17 +2415,6 @@ impl eframe::App for GossipUi {
             (false, false)
         };
 
-        let has_warning = {
-            #[cfg(feature = "video-ffmpeg")]
-            {
-                !self.warn_no_libsdl2_dismissed && self.audio_device.is_none()
-            }
-            #[cfg(not(feature = "video-ffmpeg"))]
-            {
-                false
-            }
-        };
-
         egui::TopBottomPanel::top("top-panel")
             .frame(
                 egui::Frame::side_top_panel(&self.theme.get_style()).inner_margin(egui::Margin {
@@ -2439,32 +2425,12 @@ impl eframe::App for GossipUi {
                 }),
             )
             .resizable(true)
-            .show_animated(
-                ctx,
-                show_top_post_area || has_warning,
-                |ui| {
-                    self.begin_ui(ui);
-                    #[cfg(feature = "video-ffmpeg")]
-                    {
-                        if has_warning {
-                            widgets::warning_frame(ui, self, |ui, app| {
-                                ui.label("You have compiled gossip with 'video-ffmpeg' option but no audio device was found on your system. Make sure you have followed the instructions at ");
-                                ui.hyperlink("https://github.com/Rust-SDL2/rust-sdl2");
-                                ui.label("and installed 'libsdl2-dev' package for your system.");
-                                ui.end_row();
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::default()), |ui| {
-                                    if ui.link("Dismiss message").clicked() {
-                                        app.warn_no_libsdl2_dismissed = true;
-                                    }
-                                });
-                            });
-                        }
-                    }
-                    if show_top_post_area {
-                        feed::post::posting_area(self, ctx, frame, ui);
-                    }
-                },
-            );
+            .show_animated(ctx, show_top_post_area, |ui| {
+                self.begin_ui(ui);
+                if show_top_post_area {
+                    feed::post::posting_area(self, ctx, frame, ui);
+                }
+            });
 
         let resizable = true;
 
