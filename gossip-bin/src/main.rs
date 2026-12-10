@@ -23,6 +23,8 @@ pub const AVATAR_SIZE_REPOST: u32 = 27; // points, not pixels
 pub const AVATAR_SIZE_REPOST_F32: f32 = 27.0; // points, not pixels
 
 fn main() -> Result<(), Error> {
+    gossip_lib::executable_hash::start();
+
     // Read command line parameters
     let mut rapid: bool = false;
     let mut debug_async: bool = false;

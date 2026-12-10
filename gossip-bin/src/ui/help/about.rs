@@ -1,60 +1,186 @@
+use super::super::widgets::{self, CopyButton};
 use super::GossipUi;
 use eframe::egui;
-use egui::{Align, Context, Image, Layout, RichText, TextStyle, Ui};
+use eframe::epaint::PathStroke;
+use egui::{Align, Frame, Image, Layout, RichText, Ui};
+use gossip_lib::{Profile, GLOBALS};
+use std::path::Path;
+use std::process::Command;
 
-pub(super) fn update(app: &mut GossipUi, _ctx: &Context, _frame: &mut eframe::Frame, ui: &mut Ui) {
-    ui.with_layout(Layout::top_down(Align::Center), |ui| {
-        ui.add_space(30.0);
+const CONTENT_WIDTH: f32 = 600.0;
 
-        ui.add(Image::new(&app.icon)
-               .max_size(app.icon.size_vec2())
-               .maintain_aspect_ratio(true));
-
-        ui.add_space(15.0);
-
-        ui.label(RichText::new(&app.about.name).strong());
-
-        ui.add_space(15.0);
-
-        ui.label(RichText::new(&app.about.version).text_style(TextStyle::Body));
-
-        ui.add_space(15.0);
-
-        ui.label(RichText::new(&app.about.description).text_style(TextStyle::Body));
-
-        ui.add_space(35.0);
-
-        ui.label(
-            RichText::new(format!(
-                "nostr is a protocol and specification for storing and retrieving social media events onto servers called relays. Many users store their events onto multiple relays for reliability, censorship resistance, and to spread their reach.
-
-Users are defined by their keypair, and are known by the public key of that pair. All events they generate are signed by their private key, and verifiable by their public key.
-
-We are storing data on your system in this directory: {}. This data is only used locally by this client - the nostr protocol does not use clients as a store of data for other people. We are storing your settings, your private and public key, information about relays, and a cache of events. We cache events in your feed so that we don't have to ask relays for them again, which means less network traffic and faster startup times.
-",
-                app.about.storage_path
-            ))
-            .text_style(TextStyle::Body),
-        );
-
-        ui.add_space(22.0);
-
-        crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-            "Learn More about Nostr",
-            "https://github.com/nostr-protocol/nostr");
-
-        ui.add_space(30.0);
-
-        crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-            "Source Code",
-            app.about.homepage.clone());
-        ui.label(RichText::new("by").text_style(TextStyle::Small));
-        ui.label(RichText::new(app.about.authors.replace(':', "\n")).text_style(TextStyle::Small));
-
-        ui.add_space(15.0);
-
-        ui.label(RichText::new("This program comes with absolutely no warranty.").text_style(TextStyle::Small));
-
-        ui.label(RichText::new(format!("See the {} License for details.", app.about.license)).text_style(TextStyle::Small));
+pub(super) fn update(app: &GossipUi, ui: &mut Ui) {
+    app.vert_scroll_area().show(ui, |ui| {
+        let width = (ui.available_width() - 32.0).clamp(0.0, CONTENT_WIDTH);
+        ui.vertical_centered(|ui| {
+            ui.add_space(36.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(width);
+                    header(app, ui);
+                    ui.add_space(24.0);
+                    build_details(app, ui);
+                    ui.add_space(24.0);
+                    local_data(app, ui);
+                    ui.add_space(24.0);
+                    credits(app, ui);
+                    ui.add_space(24.0);
+                },
+            );
+        });
     });
+}
+
+fn header(app: &GossipUi, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.add(Image::new(&app.icon).fit_to_exact_size(egui::vec2(56.0, 56.0)));
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            ui.heading(RichText::new("Gossip").color(app.theme.accent_color()));
+            ui.weak(&app.about.description);
+        });
+    });
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.hyperlink_to("Source code", &app.about.homepage);
+        ui.weak("·");
+        ui.hyperlink_to(
+            "Learn about Nostr",
+            "https://github.com/nostr-protocol/nostr",
+        );
+    });
+}
+
+fn build_details(app: &GossipUi, ui: &mut Ui) {
+    Frame::group(ui.style())
+        .fill(ui.visuals().faint_bg_color)
+        .inner_margin(16.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new("BUILD VERSION").weak().small());
+            ui.add(egui::Label::new(RichText::new(&app.about.version).strong()).selectable(true));
+            ui.add_space(12.0);
+            ui.label(RichText::new("EXECUTABLE HASH").weak().small());
+            match gossip_lib::executable_hash::result() {
+                None => {
+                    ui.label("Computing…");
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Some(Err(error)) => {
+                    ui.label("Unavailable").on_hover_text(error.to_string());
+                }
+                Some(Ok(hash)) => show_hash(app, ui, hash),
+            }
+        });
+}
+
+fn show_hash(app: &GossipUi, ui: &mut Ui, hash: &str) {
+    ui.horizontal(|ui| {
+        let width = width_before_copy_icon(ui);
+        widgets::truncated_middle_label(ui, hash, width, format!("SHA-512: {hash}"));
+        copy_icon(app, ui, hash, "Copy SHA-512 hash");
+    });
+}
+
+fn width_before_copy_icon(ui: &Ui) -> f32 {
+    (ui.available_width() - 20.0 - ui.spacing().item_spacing.x).max(0.0)
+}
+
+fn copy_icon(app: &GossipUi, ui: &mut Ui, text: &str, tooltip: &str) {
+    let copy = CopyButton::new().stroke(PathStroke::new(1.4_f32, app.theme.accent_color()));
+    if ui.add(copy).on_hover_text(tooltip).clicked() {
+        ui.ctx().copy_text(text.to_owned());
+    }
+}
+
+fn local_data(app: &GossipUi, ui: &mut Ui) {
+    ui.heading("Local data");
+    ui.add_space(5.0);
+    ui.label(
+        "Gossip keeps your keys, settings, relay information, and cached events on this device.",
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let width = width_before_copy_icon(ui);
+        let path = &app.about.storage_path;
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(RichText::new(path).monospace())
+                    .wrap()
+                    .selectable(true),
+            );
+        });
+        copy_icon(app, ui, path, "Copy local data path");
+    });
+    ui.add_space(4.0);
+    if ui.link("Open in file manager").clicked() {
+        let ctx = ui.ctx().clone();
+        GLOBALS.runtime.spawn_blocking(move || {
+            let result = Profile::profile_dir()
+                .map_err(|error| error.to_string())
+                .and_then(|path| open_data_folder(&path));
+            if let Err(error) = result {
+                GLOBALS
+                    .status_queue
+                    .write()
+                    .write(format!("Could not open the local data folder: {error}"));
+                ctx.request_repaint();
+            }
+        });
+    }
+}
+
+fn open_data_folder(path: &Path) -> Result<(), String> {
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    if !path.is_dir() {
+        return Err("the profile directory is unavailable".to_owned());
+    }
+
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    };
+    let status = Command::new(program)
+        .arg(path)
+        .status()
+        .map_err(|error| format!("{program}: {error}"))?;
+    // Explorer can return 1 after handing the folder off to the running shell.
+    if status.success() || (cfg!(target_os = "windows") && status.code() == Some(1)) {
+        Ok(())
+    } else {
+        Err(format!("{program}: {status}"))
+    }
+}
+
+fn credits(app: &GossipUi, ui: &mut Ui) {
+    ui.separator();
+    ui.add_space(8.0);
+    let authors = app
+        .about
+        .authors
+        .split(':')
+        .map(|author| {
+            author
+                .split_once('<')
+                .map_or(author, |(name, _)| name)
+                .trim()
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.label(RichText::new(format!("Built by {authors}.")).small().weak());
+    ui.label(
+        RichText::new(format!(
+            "{} license · Provided without warranty",
+            app.about.license
+        ))
+        .small()
+        .weak(),
+    );
 }

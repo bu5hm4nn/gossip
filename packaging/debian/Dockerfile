@@ -32,12 +32,12 @@ RUN test -n "$GOSSIP_BUILD_COMMIT" && test -n "$SOURCE_DATE_EPOCH" \
     && cargo fetch --locked --target x86_64-unknown-linux-gnu
 # cargo-deb's built-in xz encoder auto-detects host parallelism. Use the
 # image's xz in single-threaded mode for a fixed archive encoding.
-RUN --network=none cargo build --frozen --release -p gossip --features lang-cjk \
+RUN --network=none flavor=$(cat packaging/release-flavor) \
+    && case "$flavor" in ''|*[!a-z0-9]*) echo 'Invalid packaging/release-flavor' >&2; exit 1;; esac \
+    && GOSSIP_RELEASE_FLAVOR="$flavor" cargo build --frozen --release -p gossip --features lang-cjk \
     && mkdir /packages \
     && version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml) \
     && test -n "$version" \
-    && flavor=$(cat packaging/release-flavor) \
-    && case "$flavor" in ''|*[!a-z0-9]*) echo 'Invalid packaging/release-flavor' >&2; exit 1;; esac \
     && XZ_DEFAULTS= XZ_OPT=--threads=1 cargo deb -p gossip --no-build \
        --compress-type xz --compress-system --output "/packages/gossip-$version-$flavor-linux-x86_64.deb"
 

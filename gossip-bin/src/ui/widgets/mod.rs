@@ -99,7 +99,94 @@ pub fn page_header_layout<R>(
 
 /// Create a label which truncates after max_width
 pub fn truncated_label(ui: &mut Ui, text: impl Into<WidgetText>, max_width: f32) -> Response {
-    let mut job = text.into().into_layout_job(
+    show_truncated_label(ui, text.into(), max_width, None)
+}
+
+/// Create a truncated label with a custom tooltip instead of the automatic full text.
+pub fn truncated_label_with_tooltip(
+    ui: &mut Ui,
+    text: impl Into<WidgetText>,
+    max_width: f32,
+    tooltip: impl Into<WidgetText>,
+) -> Response {
+    show_truncated_label(ui, text.into(), max_width, Some(tooltip.into()))
+}
+
+/// Create a label that keeps both ends of the text visible when it has to truncate.
+pub fn truncated_middle_label(
+    ui: &mut Ui,
+    text: &str,
+    max_width: f32,
+    tooltip: impl Into<WidgetText>,
+) -> Response {
+    let font = FontSelection::Default.resolve(ui.style());
+    let text = ui.fonts(|fonts| {
+        middle_elide(text, |candidate| {
+            fonts
+                .layout_no_wrap(
+                    candidate.to_owned(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+                <= max_width
+        })
+    });
+    truncated_label_with_tooltip(ui, text.as_ref(), max_width, tooltip)
+}
+
+fn middle_elide<'a>(text: &'a str, fits: impl Fn(&str) -> bool) -> std::borrow::Cow<'a, str> {
+    if fits(text) {
+        return text.into();
+    }
+    if !fits("…") {
+        return "".into();
+    }
+
+    let boundaries: Vec<_> = text
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let count = boundaries.len() - 1;
+    let mut best = "…".to_owned();
+    // Keep as many characters as fit, split as evenly as possible between the two ends.
+    let (mut low, mut high) = (1, count.saturating_sub(1));
+    while low <= high {
+        let kept = low + (high - low) / 2;
+        let prefix = &text[..boundaries[kept.div_ceil(2)]];
+        let suffix = &text[boundaries[count - kept / 2]..];
+        let candidate = format!("{prefix}…{suffix}");
+        if fits(&candidate) {
+            best = candidate;
+            low = kept + 1;
+        } else {
+            high = kept - 1;
+        }
+    }
+    best.into()
+}
+
+#[cfg(test)]
+#[test]
+fn middle_elision_keeps_both_ends_and_respects_utf8_boundaries() {
+    let text = "éabc🦀";
+    let elide = |width| middle_elide(text, |s| s.chars().count() <= width);
+    assert_eq!(elide(5), text);
+    assert_eq!(elide(4), "éa…🦀");
+    assert_eq!(elide(3), "é…🦀");
+    assert_eq!(elide(1), "…");
+    assert_eq!(elide(0), "");
+}
+
+fn show_truncated_label(
+    ui: &mut Ui,
+    text: WidgetText,
+    max_width: f32,
+    tooltip: Option<WidgetText>,
+) -> Response {
+    let mut job = text.into_layout_job(
         ui.style(),
         FontSelection::Default,
         ui.layout().vertical_align(),
@@ -113,9 +200,19 @@ pub fn truncated_label(ui: &mut Ui, text: impl Into<WidgetText>, max_width: f32)
     // new way of creating a galley since the above only creates a job now
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
 
-    // the only way to force egui to respect all our above settings
-    // is to pass in the galley directly
-    ui.label(galley)
+    let Some(tooltip) = tooltip else {
+        return ui.label(galley);
+    };
+
+    // Use the label's layout, but paint it directly to skip egui's automatic elision tooltip.
+    let (pos, galley, response) = egui::Label::new(galley)
+        .sense(egui::Sense::click())
+        .layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text())
+    });
+    ui.painter().galley(pos, galley, ui.visuals().text_color());
+    response.on_hover_text(tooltip)
 }
 
 /// Display a relay-URL

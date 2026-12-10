@@ -85,6 +85,8 @@ pub use dm_channel::{DmChannel, DmChannelData};
 mod error;
 pub use error::{Error, ErrorKind};
 
+pub mod executable_hash;
+
 mod feed;
 pub use feed::{
     enabled_event_kinds, feed_augment_event_kinds, feed_displayable_event_kinds,

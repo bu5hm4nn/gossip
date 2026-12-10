@@ -59,6 +59,7 @@ function Test-ReleaseRequirement($name, $guidance, [scriptblock]$probe) {
 $stage = $null
 $originalPath = $env:Path
 $originalRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$originalReleaseFlavor = $env:GOSSIP_RELEASE_FLAVOR
 try {
     Test-ReleaseRequirement "Native Windows $Architecture" "Use Windows $Architecture with native PowerShell and Cargo." {
         if (-not $nativeHost) { throw "The release MSI uses native $Architecture tools." }
@@ -151,6 +152,9 @@ try {
     $linkFlags = @('-C', "linker=$lld", '-C', 'linker-flavor=lld-link',
         '-C', 'link-arg=/threads:1', '-C', 'link-arg=/Brepro', '-C', 'link-arg=/DEBUG:NONE',
         '-C', "link-arg=/ORDER:@$order", '-C', 'link-arg=/WX')
+    $flavor = (Get-Content packaging/release-flavor -Raw).TrimEnd("`r", "`n")
+    if ($flavor -cnotmatch '\A[a-z0-9]+\z') { throw 'Invalid packaging/release-flavor' }
+    $env:GOSSIP_RELEASE_FLAVOR = $flavor
     & (Join-Path $rustBin 'cargo.exe') rustc --locked --release -p gossip --bin gossip --features lang-cjk --target $rustTarget --target-dir target -- @linkFlags
     $binaryPath = "target/$rustTarget/release/gossip.exe"
     $binary = [IO.File]::ReadAllBytes((Join-Path $root $binaryPath))
@@ -164,8 +168,6 @@ try {
     }
     $version = $Matches.full
     $msiVersion = $Matches.core
-    $flavor = (Get-Content packaging/release-flavor -Raw).TrimEnd("`r", "`n")
-    if ($flavor -cnotmatch '\A[a-z0-9]+\z') { throw 'Invalid packaging/release-flavor' }
 
     # Keep the installer layout, component IDs, and UpgradeCode. Give each
     # architecture and numeric version its own stable ProductCode.
@@ -200,5 +202,6 @@ try {
     if ($atRoot) { Pop-Location }
     $env:Path = $originalPath
     $env:CARGO_ENCODED_RUSTFLAGS = $originalRustFlags
+    $env:GOSSIP_RELEASE_FLAVOR = $originalReleaseFlavor
     if ($stage) { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
 }

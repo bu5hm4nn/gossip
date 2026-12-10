@@ -2542,7 +2542,20 @@ impl eframe::App for GossipUi {
     }
 }
 
+fn executable_hash_for_login(
+    ctx: &Context,
+) -> Option<Result<&'static str, &'static std::io::Error>> {
+    let result = gossip_lib::executable_hash::result();
+    if result.is_none() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+    result
+}
+
 fn force_login(app: &mut GossipUi, ctx: &Context) {
+    let executable_hash = executable_hash_for_login(ctx);
+    let can_unlock = matches!(executable_hash, Some(Ok(_)));
+
     egui::CentralPanel::default()
         .frame({
             let frame = egui::Frame::central_panel(&app.theme.get_style());
@@ -2569,6 +2582,9 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                 .order(egui::Order::Middle)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, -100.0]);
             area.show(ui.ctx(), |ui| {
+                if executable_hash.is_none() {
+                    ui.disable();
+                }
                 // frame.corner_radius = egui::CornerRadius::same(10.0);
                 // frame.inner_margin = egui::Margin::symmetric(MARGIN_X, MARGIN_Y);
                 frame.show(ui, |ui| {
@@ -2591,15 +2607,17 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                             ui.add_space(16.0);
                         }
 
-                        let output = widgets::TextEdit::singleline(&app.theme,&mut app.password)
-                            .password(true)
-                            .with_paste()
-                            .desired_width( 400.0)
-                            .show(ui);
-                        if app.unlock_needs_focus {
-                            output.response.request_focus();
-                            app.unlock_needs_focus = false;
-                        }
+                        ui.add_enabled_ui(can_unlock, |ui| {
+                            let output = widgets::TextEdit::singleline(&app.theme, &mut app.password)
+                                .password(true)
+                                .with_paste()
+                                .desired_width(400.0)
+                                .show(ui);
+                            if can_unlock && app.unlock_needs_focus {
+                                output.response.request_focus();
+                                app.unlock_needs_focus = false;
+                            }
+                        });
 
                         ui.add_space(20.0);
                         app.unsaved_settings.offline = GLOBALS.db().read_setting_offline();
@@ -2608,15 +2626,11 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                         }
                         ui.add_space(20.0);
 
-                        let mut submitted =
-                            //response.lost_focus() &&
-                            ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let continue_clicked = ui.add_enabled_ui(can_unlock, |ui| {
+                            widgets::Button::primary(&app.theme, "     Continue     ").show(ui).clicked()
+                        }).inner;
 
-                        ui.scope(|ui| {
-                            submitted |= widgets::Button::primary(&app.theme, "     Continue     ").show(ui).clicked();
-                        });
-
-                        if submitted {
+                        if can_unlock && (continue_clicked || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                             let p = app.password.clone();
                             GLOBALS.runtime.block_on(async {
                                 let _ = gossip_lib::Overlord::unlock_key(p).await;
@@ -2678,30 +2692,35 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                 .constrain(true)
                 .order(egui::Order::Middle)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, 0.0]);
+            let footer_width = ui.available_width();
             area.show(ctx, |ui| {
-                frame.inner_margin = egui::Margin::symmetric(10, 40);
+                ui.set_max_width(footer_width);
+                frame.inner_margin = egui::Margin::symmetric(10, 20);
                 frame.show(ui, |ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_justify(true), |ui| {
-                        ui.horizontal( |ui| {
-                            // Change link color:
-                            ui.style_mut().visuals.hyperlink_color = app.theme.navigation_text_color();
-
-                            ui.label(
-                                RichText::new("Do you need help? Open an").weak()
-                            );
-                            crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-                                "issue on Github",
-                                "https://github.com/mikedilger/gossip/issues"
-                            );
-                            ui.label(
-                                RichText::new("or join our").weak()
-                            );
-                            crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-                                "chat",
-                                "https://chachi.chat/groups.0xchat.com/R2yYwhsTcKO2b65i"
-                            );
-                        });
-                    });
+                    match executable_hash {
+                        None => {
+                            ui.label(RichText::new("Computing executable hash…").weak())
+                                .on_hover_text("SHA-512");
+                        }
+                        Some(Ok(hash)) => {
+                            let text = format!("{}{} {} · {hash}", app.about.name, std::env::consts::EXE_SUFFIX, app.about.version);
+                            ui.scope(|ui| {
+                                ui.visuals_mut().widgets.noninteractive.fg_stroke.color = ui.visuals().weak_text_color();
+                                widgets::truncated_middle_label(
+                                    ui, &text, ui.available_width(), format!("SHA-512: {hash}"),
+                                ).context_menu(|ui| {
+                                        if ui.button("Copy hash").clicked() {
+                                            ui.ctx().copy_text(hash.to_owned());
+                                            ui.close_menu();
+                                        }
+                                    });
+                            });
+                        }
+                        Some(Err(error)) => {
+                            ui.label(RichText::new("Could not compute executable hash. Unlock is disabled.").weak())
+                                .on_hover_text(format!("SHA-512: {error}"));
+                        }
+                    }
                 });
             });
         });
