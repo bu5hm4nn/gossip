@@ -17,7 +17,7 @@ pub(crate) mod list_entry;
 pub use copy_button::{CopyButton, COPY_SYMBOL_SIZE};
 
 mod nav_item;
-use eframe::egui::{vec2, FontId, Galley, Pos2, Rect};
+use eframe::egui::{vec2, Color32, FontId, Galley, Pos2, Rect};
 use egui_winit::egui::text::LayoutJob;
 use egui_winit::egui::{
     self, Align, CornerRadius, FontSelection, Response, RichText, Sense, Ui, WidgetText,
@@ -95,6 +95,46 @@ pub fn page_header_layout<R>(
         });
         ui.add_space(10.0);
     });
+}
+
+/// Paint a count pill to the right of a label without advancing the layout.
+pub fn paint_count_badge(ui: &Ui, theme: &Theme, label: &Response, count: usize) {
+    paint_count_badge_colored(ui, theme, label, count, None);
+}
+
+pub fn paint_count_badge_colored(
+    ui: &Ui,
+    theme: &Theme,
+    label: &Response,
+    count: usize,
+    color: Option<Color32>,
+) {
+    let painter = ui.painter();
+    let background = painter.add(egui::Shape::Noop);
+    let pos = label.rect.right_center() + vec2(10.0, 1.0);
+    let text_color = if theme.dark_mode {
+        theme.neutral_900()
+    } else {
+        theme.neutral_100()
+    };
+    let rect = painter
+        .text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            count.to_string(),
+            FontId::proportional(8.0),
+            text_color,
+        )
+        .expand2(vec2(5.0, 2.0))
+        .translate(vec2(0.0, -1.0));
+    painter.set(
+        background,
+        egui::Shape::rect_filled(
+            rect,
+            CornerRadius::same(rect.height() as u8),
+            color.unwrap_or(theme.accent_color()),
+        ),
+    );
 }
 
 /// Create a label which truncates after max_width

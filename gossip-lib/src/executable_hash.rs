@@ -1,13 +1,19 @@
-//! SHA-512 identity of this process's on-disk executable, computed once at startup.
+//! SHA-256 and SHA-512 identity of this process's on-disk executable, computed once at startup.
 
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::File;
 use std::io::{self, Read};
 use std::sync::{Once, OnceLock};
 use std::thread;
 
 static START: Once = Once::new();
-static RESULT: OnceLock<io::Result<String>> = OnceLock::new();
+static RESULT: OnceLock<io::Result<ExecutableHashes>> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutableHashes {
+    pub sha256: String,
+    pub sha512: String,
+}
 
 /// Start hashing on a background thread. Call this at process entry, before runtime setup.
 pub fn start() {
@@ -26,7 +32,18 @@ pub fn start() {
 /// Return the cached lowercase hex digest or error, or `None` while hashing is pending.
 /// This never waits for the worker or touches the filesystem.
 pub fn result() -> Option<Result<&'static str, &'static io::Error>> {
-    RESULT.get().map(|result| result.as_deref())
+    hashes().map(|result| result.map(|hashes| hashes.sha512.as_str()))
+}
+
+/// Return both cached hashes without blocking.
+pub fn hashes() -> Option<Result<&'static ExecutableHashes, &'static io::Error>> {
+    RESULT.get().map(|result| result.as_ref())
+}
+
+/// Wait for the startup worker. Only call this off the UI and async runtime threads.
+pub(crate) fn wait_for_hashes() -> Result<&'static ExecutableHashes, &'static io::Error> {
+    start();
+    RESULT.wait().as_ref()
 }
 
 fn open_executable() -> io::Result<File> {
@@ -38,13 +55,22 @@ fn open_executable() -> io::Result<File> {
     File::open(path)
 }
 
-fn hash_reader(mut reader: impl Read) -> io::Result<String> {
-    let mut hasher = Sha512::new();
+fn hash_reader(mut reader: impl Read) -> io::Result<ExecutableHashes> {
+    let mut sha256 = Sha256::new();
+    let mut sha512 = Sha512::new();
     let mut buffer = [0; 64 * 1024];
     loop {
         match reader.read(&mut buffer) {
-            Ok(0) => return Ok(hex::encode(hasher.finalize())),
-            Ok(n) => hasher.update(&buffer[..n]),
+            Ok(0) => {
+                return Ok(ExecutableHashes {
+                    sha256: hex::encode(sha256.finalize()),
+                    sha512: hex::encode(sha512.finalize()),
+                });
+            }
+            Ok(n) => {
+                sha256.update(&buffer[..n]);
+                sha512.update(&buffer[..n]);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
@@ -56,9 +82,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sha512_known_vector() {
+    fn executable_hashes_known_vector() {
+        let hashes = hash_reader(&b"abc"[..]).unwrap();
         assert_eq!(
-            hash_reader(&b"abc"[..]).unwrap(),
+            hashes.sha256,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hashes.sha512,
             concat!(
                 "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a",
                 "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"

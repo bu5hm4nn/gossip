@@ -136,11 +136,13 @@ impl ClientIdentity {
         zero_bits: u8,
         work_sender: Option<Sender<u8>>,
     ) -> Result<Event, Error> {
-        Ok(self
-            .inner
-            .read_arc()
-            .sign_event_with_pow(input, zero_bits, work_sender)
-            .await?)
+        if self.public_key() != Some(input.pubkey) {
+            return Err(nostr_types::Error::InvalidPrivateKey.into());
+        }
+        let mined =
+            crate::proof_of_work::mine_event(input, zero_bits, Default::default(), work_sender)
+                .await?;
+        self.sign_event(mined).await
     }
 
     pub fn key_is_exportable(&self) -> bool {

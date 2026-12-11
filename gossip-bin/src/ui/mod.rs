@@ -57,8 +57,6 @@ use crate::unsaved_settings::UnsavedSettings;
 #[cfg(feature = "video-ffmpeg")]
 use core::cell::RefCell;
 use eframe::egui;
-use eframe::egui::vec2;
-use eframe::egui::FontId;
 use egui::widgets::Slider;
 use egui::{
     Align, Color32, ColorImage, Context, IconData, Image, ImageData, Label, Layout, OutputCommand,
@@ -499,6 +497,7 @@ struct GossipUi {
     // General Data
     assets: Assets,
     about: About,
+    about_attestations_request: u64,
     icon: TextureHandle,
     placeholder_avatar: TextureHandle,
     unsaved_settings: UnsavedSettings,
@@ -787,6 +786,7 @@ impl GossipUi {
             // load Assets, but load again when DPI changes
             assets,
             about: About::new(),
+            about_attestations_request: 0,
             icon: icon_texture_handle,
             placeholder_avatar: placeholder_avatar_texture_handle,
             unsaved_settings: UnsavedSettings::load(),
@@ -933,6 +933,13 @@ impl GossipUi {
     }
 
     fn set_page_inner(&mut self, ctx: &Context, page: Page) {
+        // Leaving About Page
+        if self.page == Page::HelpAbout && page != Page::HelpAbout {
+            let _ = GLOBALS
+                .to_overlord
+                .send(ToOverlordMessage::StopTrackingBuildAttestations);
+        }
+
         // Setting the page often requires some associated actions:
         match &page {
             Page::Feed(feed_kind) => {
@@ -1007,7 +1014,18 @@ impl GossipUi {
             Page::Settings => {
                 self.close_all_menus_except_feeds(ctx);
             }
-            Page::HelpHelp | Page::HelpStats | Page::HelpAbout => {
+            Page::HelpAbout => {
+                self.open_menu(ctx, SubMenu::Help);
+                self.about_attestations_request = self.about_attestations_request.wrapping_add(1);
+                let _ = GLOBALS
+                    .to_overlord
+                    .send(ToOverlordMessage::FetchBuildAttestations {
+                        request: self.about_attestations_request,
+                        version: env!("CARGO_PKG_VERSION"),
+                        commit: env!("GIT_HASH"),
+                    });
+            }
+            Page::HelpHelp | Page::HelpStats => {
                 self.open_menu(ctx, SubMenu::Help);
             }
             Page::Notifications => {
@@ -1219,33 +1237,9 @@ impl GossipUi {
                 self.set_page(ctx, Page::Feed(FeedKind::Inbox(include_all)));
             }
 
-            // Add unread messages indicator for inbox
             let count = GLOBALS.unread_inbox.load(Ordering::Relaxed);
             if count > 0 {
-                let where_to_put_background = ui.painter().add(egui::Shape::Noop);
-                let pos = response.rect.right_center() + vec2(10.0, 1.0);
-                let text_color = if self.theme.dark_mode {
-                    self.theme.neutral_900()
-                } else {
-                    self.theme.neutral_100()
-                };
-                let bg_rect = ui
-                    .painter()
-                    .text(
-                        pos,
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}", count),
-                        FontId::proportional(8.0),
-                        text_color,
-                    )
-                    .expand2(vec2(5.0, 2.0))
-                    .translate(vec2(0.0, -1.0)); // FIXME: Hack to fix the line height
-                let bg_shape = egui::Shape::rect_filled(
-                    bg_rect,
-                    egui::CornerRadius::same(bg_rect.height() as u8),
-                    self.theme.accent_color(),
-                );
-                ui.painter().set(where_to_put_background, bg_shape);
+                widgets::paint_count_badge(ui, &self.theme, &response, count);
             }
 
             if self
@@ -1269,33 +1263,9 @@ impl GossipUi {
                 self.set_page(ctx, Page::DmChatList);
             }
 
-            // Add unread messages indicator
             let count = GLOBALS.unread_dms.load(Ordering::Relaxed);
             if count > 0 {
-                let where_to_put_background = ui.painter().add(egui::Shape::Noop);
-                let pos = response.rect.right_center() + vec2(10.0, 1.0);
-                let text_color = if self.theme.dark_mode {
-                    self.theme.neutral_900()
-                } else {
-                    self.theme.neutral_100()
-                };
-                let bg_rect = ui
-                    .painter()
-                    .text(
-                        pos,
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}", count),
-                        FontId::proportional(8.0),
-                        text_color,
-                    )
-                    .expand2(vec2(5.0, 2.0))
-                    .translate(vec2(0.0, -1.0)); // FIXME: Hack to fix the line height
-                let bg_shape = egui::Shape::rect_filled(
-                    bg_rect,
-                    egui::CornerRadius::same(bg_rect.height() as u8),
-                    self.theme.accent_color(),
-                );
-                ui.painter().set(where_to_put_background, bg_shape);
+                widgets::paint_count_badge(ui, &self.theme, &response, count);
             }
         }
     }
@@ -2694,36 +2664,65 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, 0.0]);
             let footer_width = ui.available_width();
             area.show(ctx, |ui| {
-                ui.set_max_width(footer_width);
+                ui.set_width(footer_width);
                 frame.inner_margin = egui::Margin::symmetric(10, 20);
-                frame.show(ui, |ui| {
-                    match executable_hash {
-                        None => {
-                            ui.label(RichText::new("Computing executable hash…").weak())
-                                .on_hover_text("SHA-512");
-                        }
-                        Some(Ok(hash)) => {
-                            let text = format!("{}{} {} · {hash}", app.about.name, std::env::consts::EXE_SUFFIX, app.about.version);
-                            ui.scope(|ui| {
-                                ui.visuals_mut().widgets.noninteractive.fg_stroke.color = ui.visuals().weak_text_color();
-                                widgets::truncated_middle_label(
-                                    ui, &text, ui.available_width(), format!("SHA-512: {hash}"),
-                                ).context_menu(|ui| {
-                                        if ui.button("Copy hash").clicked() {
-                                            ui.ctx().copy_text(hash.to_owned());
-                                            ui.close_menu();
-                                        }
-                                    });
-                            });
-                        }
-                        Some(Err(error)) => {
-                            ui.label(RichText::new("Could not compute executable hash. Unlock is disabled.").weak())
-                                .on_hover_text(format!("SHA-512: {error}"));
-                        }
-                    }
-                });
+                frame.show(ui, |ui| show_login_build(app, ui, executable_hash));
             });
         });
+}
+
+fn show_login_build(app: &GossipUi, ui: &mut Ui, hash: Option<Result<&str, &std::io::Error>>) {
+    ui.vertical_centered(|ui| {
+        let version = format!(
+            "{}{} {}",
+            app.about.name,
+            std::env::consts::EXE_SUFFIX,
+            app.about.version
+        );
+        let version_label = ui.label(RichText::new(version).weak());
+        if let Some(count) = GLOBALS
+            .build_attestations
+            .login_count()
+            .filter(|count| *count > 0)
+        {
+            widgets::paint_count_badge_colored(
+                ui,
+                &app.theme,
+                &version_label,
+                count,
+                Some(app.theme.lime_500()),
+            );
+        }
+
+        match hash {
+            None => {
+                ui.weak("Computing executable hash…")
+                    .on_hover_text("SHA-512");
+            }
+            Some(Ok(hash)) => {
+                ui.scope(|ui| {
+                    ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                        ui.visuals().weak_text_color();
+                    widgets::truncated_middle_label(
+                        ui,
+                        hash,
+                        ui.available_width(),
+                        format!("SHA-512: {hash}"),
+                    )
+                    .context_menu(|ui| {
+                        if ui.button("Copy hash").clicked() {
+                            ui.ctx().copy_text(hash.to_owned());
+                            ui.close_menu();
+                        }
+                    });
+                });
+            }
+            Some(Err(error)) => {
+                ui.weak("Could not compute executable hash. Unlock is disabled.")
+                    .on_hover_text(format!("SHA-512: {error}"));
+            }
+        }
+    });
 }
 
 fn cancel_login() {

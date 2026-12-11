@@ -502,10 +502,11 @@ pub fn render_note_inside_framing(
 
                         ui.add_space(8.0);
 
-                        if note.event.pow() > 0 {
+                        let pow = gossip_lib::proof_of_work::committed_work(&note.event);
+                        if pow > 0 {
                             let color = app.theme.notice_marker_text_color();
                             ui.label(
-                                RichText::new(format!("POW={}", note.event.pow()))
+                                RichText::new(format!("POW={pow}"))
                                     .color(color)
                                     .text_style(TextStyle::Small),
                             );

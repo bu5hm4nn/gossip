@@ -70,6 +70,8 @@ pub use blossom::Blossom;
 pub mod bookmarks;
 pub use bookmarks::BookmarkList;
 
+pub mod build_attestation;
+
 mod client_identity;
 pub use client_identity::ClientIdentity;
 
@@ -137,6 +139,7 @@ mod person_relay;
 pub use person_relay::PersonRelay;
 
 mod post;
+pub mod proof_of_work;
 
 /// Processing incoming events
 pub mod process;

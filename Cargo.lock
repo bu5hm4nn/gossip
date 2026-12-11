@@ -2555,6 +2555,7 @@ dependencies = [
  "speedy",
  "tempdir",
  "textnonce",
+ "thread-priority 3.1.1",
  "tiny-skia 0.11.4",
  "tokio",
  "tokio-tungstenite 0.23.1",
@@ -3915,7 +3916,7 @@ dependencies = [
  "speedy",
  "textnonce",
  "thiserror 1.0.69",
- "thread-priority",
+ "thread-priority 1.2.0",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
@@ -6269,6 +6270,20 @@ dependencies = [
  "log",
  "rustversion",
  "winapi",
+]
+
+[[package]]
+name = "thread-priority"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
+dependencies = [
+ "bitflags 2.9.4",
+ "cfg-if",
+ "libc",
+ "log",
+ "rustversion",
+ "windows 0.61.3",
 ]
 
 [[package]]

@@ -14,6 +14,14 @@ The Debian, macOS, and Windows recipes also pass that flavor to Cargo as `GOSSIP
 
 See [Reproducible Gossip releases](../docs/REPRODUCIBLE_RELEASES.md) for the comparison boundary and how independent builds fit in.
 
+### Nostr rebuild claims
+
+To [publish a Nostr rebuild claim](../docs/BUILD_ATTESTATIONS.md),
+hash the executable itself, not the installer that contains it. Each claim
+covers one executable for one target and is signed independently with the
+builder's Nostr key. Keep GPG signatures on `SHA512SUMS.txt` for validating the
+GitHub installer downloads; they are not used by the Nostr workflow.
+
 ---
 
 ## Installer smoke tests (run inside the test machine)

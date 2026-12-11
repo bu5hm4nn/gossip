@@ -154,6 +154,7 @@ impl Overlord {
         if GLOBALS.wait_for_login.load(Ordering::Relaxed) {
             GLOBALS.wait_for_login_notify.notified().await;
         }
+        GLOBALS.build_attestations.stop();
 
         // Check for shutdown (we might not have gotten a login)
         if *self.read_runstate.borrow() == RunState::ShuttingDown {
@@ -773,6 +774,17 @@ impl Overlord {
             }
             ToOverlordMessage::SearchRelays(text) => {
                 Self::search_relays(text)?;
+            }
+            ToOverlordMessage::FetchBuildAttestations {
+                request,
+                version,
+                commit,
+            } => {
+                GLOBALS.build_attestations.track(request, version, commit);
+                crate::build_attestation::fetch().await?;
+            }
+            ToOverlordMessage::StopTrackingBuildAttestations => {
+                GLOBALS.build_attestations.stop();
             }
             ToOverlordMessage::SetActivePerson(pubkey) => {
                 Self::set_active_person(pubkey).await?;

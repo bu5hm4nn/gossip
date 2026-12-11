@@ -1,5 +1,5 @@
 use super::super::widgets::{self, CopyButton};
-use super::GossipUi;
+use super::{GossipUi, Page};
 use eframe::egui;
 use eframe::epaint::PathStroke;
 use egui::{Align, Frame, Image, Layout, RichText, Ui};
@@ -9,7 +9,7 @@ use std::process::Command;
 
 const CONTENT_WIDTH: f32 = 600.0;
 
-pub(super) fn update(app: &GossipUi, ui: &mut Ui) {
+pub(super) fn update(app: &mut GossipUi, ui: &mut Ui) {
     app.vert_scroll_area().show(ui, |ui| {
         let width = (ui.available_width() - 32.0).clamp(0.0, CONTENT_WIDTH);
         ui.vertical_centered(|ui| {
@@ -53,7 +53,7 @@ fn header(app: &GossipUi, ui: &mut Ui) {
     });
 }
 
-fn build_details(app: &GossipUi, ui: &mut Ui) {
+fn build_details(app: &mut GossipUi, ui: &mut Ui) {
     Frame::group(ui.style())
         .fill(ui.visuals().faint_bg_color)
         .inner_margin(16.0)
@@ -74,6 +74,7 @@ fn build_details(app: &GossipUi, ui: &mut Ui) {
                 }
                 Some(Ok(hash)) => show_hash(app, ui, hash),
             }
+            show_attestations(app, ui);
         });
 }
 
@@ -83,6 +84,59 @@ fn show_hash(app: &GossipUi, ui: &mut Ui, hash: &str) {
         widgets::truncated_middle_label(ui, hash, width, format!("SHA-512: {hash}"));
         copy_icon(app, ui, hash, "Copy SHA-512 hash");
     });
+}
+
+fn show_attestations(app: &mut GossipUi, ui: &mut Ui) {
+    ui.add_space(12.0);
+    let header_response = ui.label(RichText::new("REBUILD ATTESTATIONS").weak().small());
+
+    let Some(snapshot) = GLOBALS
+        .build_attestations
+        .snapshot(app.about_attestations_request)
+    else {
+        ui.label("Processing...");
+        return;
+    };
+
+    if let Ok(signers) = snapshot.as_ref() {
+        widgets::paint_count_badge_colored(
+            ui,
+            &app.theme,
+            &header_response,
+            signers.len(),
+            Some(app.theme.lime_500()),
+        );
+    }
+
+    match snapshot.as_ref() {
+        Err(error) => {
+            ui.label("Attestations unavailable").on_hover_text(error);
+        }
+        Ok(signers) if signers.is_empty() => {
+            ui.label("No attestations seen from accounts you follow.");
+        }
+        Ok(signers) => {
+            let mut selected = None;
+            ui.horizontal(|ui| {
+                let mut signers = signers.iter().peekable();
+                while let Some(signer) = signers.next() {
+                    if ui
+                        .link(&signer.name)
+                        .on_hover_text(signer.pubkey.as_bech32_string())
+                        .clicked()
+                    {
+                        selected = Some(signer.pubkey);
+                    }
+                    if signers.peek().is_some() {
+                        ui.label(", ");
+                    }
+                }
+            });
+            if let Some(pubkey) = selected {
+                app.set_page(ui.ctx(), Page::Person(pubkey));
+            }
+        }
+    }
 }
 
 fn width_before_copy_icon(ui: &Ui) -> f32 {
