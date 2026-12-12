@@ -16,7 +16,7 @@ jobs:
   plan:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      contains(fromJSON('["build:linux", "build:macos", "build:windows", "build:windows-arm64", "build:windows-lld"]'), github.event.label.name)
+      contains(fromJSON('["build:linux", "build:macos", "build:macos-arm64", "build:windows", "build:windows-arm64", "build:windows-lld"]'), github.event.label.name)
     runs-on: ubuntu-24.04
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
@@ -36,7 +36,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             case "${LABEL,,}" in
               build:linux) platforms='["linux"]' ;;
-              build:macos) platforms='["macos"]' ;;
+              build:macos|build:macos-arm64) platforms='["macos"]' ;;
               build:windows|build:windows-lld) platforms='["windows"]' ;;
               build:windows-arm64) platforms='["windows-arm64"]' ;;
               *) exit 1 ;;
@@ -76,7 +76,7 @@ jobs:
       - name: Build Debian package
         if: matrix.platform == 'linux'
         run: cargo package-release --out dist/linux
-      - name: Build Apple Silicon and Intel disk images
+      - name: Build Apple Silicon disk image
         if: matrix.platform == 'macos'
         shell: bash
         env:
@@ -84,7 +84,12 @@ jobs:
         run: |
           [[ "$(uname -m)" == arm64 ]]
           cargo package-release --out dist/macos
-          cargo package-release --target macos-x86_64 --out dist/macos-intel
+      - name: Build Intel disk image
+        if: matrix.platform == 'macos' && github.event.label.name != 'build:macos-arm64'
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: cargo package-release --target macos-x86_64 --out dist/macos-intel
       - name: Build native Windows MSI
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
