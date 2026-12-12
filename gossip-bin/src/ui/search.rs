@@ -16,10 +16,11 @@ pub(super) fn update(
 ) {
     ui.add_space(10.0);
     if local {
-        ui.heading("Search notes in local database (and users anywhere)");
+        let heading_response = ui.heading("Search notes in local database (and users anywhere)");
+        widgets::paint_help_badge(ui, &app.theme, &heading_response, show_local_search_help);
     } else {
         ui.heading("Search notes on search relays");
-    }
+    };
 
     // Warn if there are no search relays configured
     if !local {
@@ -112,6 +113,43 @@ pub(super) fn update(
         }
         // else the results are showing
     });
+}
+
+fn show_local_search_help(ui: &mut Ui) {
+    let section_title = |text| RichText::new(text).family(egui::FontFamily::Name("Bold".into()));
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.heading(RichText::new("Search modifiers").color(ui.visuals().hyperlink_color));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    "You can add supported modifiers at any place in a query, separated by space.",
+                );
+            });
+
+            ui.add_space(6.0);
+
+            ui.label(section_title("event kind"));
+            ui.horizontal_wrapped(|ui| {
+                search_help_example(ui, "kind:<kind_no>");
+                ui.label("List cached events of this kind.");
+            });
+            ui.add_space(8.0);
+
+            ui.label(section_title("Search for a literal colon"));
+            ui.label("Use single or double quotes around the text.");
+        });
+}
+
+fn search_help_example(ui: &mut Ui, example: &str) {
+    egui::Frame::NONE
+        .fill(ui.visuals().panel_fill)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(5, 2))
+        .show(ui, |ui| {
+            ui.add(Label::new(RichText::new(example).monospace()).selectable(true));
+        });
 }
 
 // If offscreen, this just makes blank space so the scrollbar doesn't get messed up.
@@ -222,6 +260,13 @@ fn render_searched_note(app: &mut GossipUi, ctx: &Context, ui: &mut Ui, event: &
             ui.label(event.pubkey.as_bech32_string());
         }
     });
+
+    if !gossip_lib::feed_displayable_event_kinds(true).contains(&event.kind) {
+        if ui.link(format!("View JSON kind:{}", event.kind)).clicked() {
+            app.set_page(ctx, Page::Event(event.id));
+        }
+        return;
+    }
 
     let mut summary = event
         .content

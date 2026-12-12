@@ -88,10 +88,12 @@ export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' --cfg tokio_unst
     "--remap-path-prefix=$root=/gossip" "--remap-path-prefix=$cargo_home=/cargo")"
 export CC_SHELL_ESCAPED_FLAGS=1
 export CFLAGS="-ffile-prefix-map=\"$root\"=/gossip -ffile-prefix-map=\"$cargo_home\"=/cargo"
+flavor=$(<packaging/release-flavor)
+[[ "$flavor" =~ ^[a-z0-9]+$ ]] || { printf 'Invalid packaging/release-flavor\n' >&2; exit 1; }
 # Have Apple's linker omit the STABS debug map before computing the UUID
 # and ad-hoc signature. Rust path remapping does not cover N_OSO object paths,
 # and stripping after linking can leave their effects in the UUID.
-cargo rustc --locked --release -p gossip --bin gossip --features lang-cjk \
+GOSSIP_RELEASE_FLAVOR="$flavor" cargo rustc --locked --release -p gossip --bin gossip --features lang-cjk \
     --target "$rust_target" --target-dir target -- -C strip=none -C link-arg=-Wl,-S
 binary="target/$rust_target/release/gossip"
 [[ "$(lipo -archs "$binary")" == "$arch" ]] || { printf 'Unexpected architecture in %s\n' "$binary" >&2; exit 1; }
@@ -102,8 +104,6 @@ fi
 
 version=$(awk -F '"' '/^version = / { print $2; exit }' gossip-bin/Cargo.toml)
 bundle_version=${version%%-*}
-flavor=$(<packaging/release-flavor)
-[[ "$flavor" =~ ^[a-z0-9]+$ ]] || { printf 'Invalid packaging/release-flavor\n' >&2; exit 1; }
 
 app_stage="$stage/image"
 app="$app_stage/Gossip.app/Contents"

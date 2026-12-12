@@ -1836,16 +1836,38 @@ impl Storage {
         Ok(output.into_iter().rev().take(limit).collect())
     }
 
-    /// Search all events for the text, case insensitive. Both content and tags
-    /// are searched.
+    /// Narrow local search to a single kind. Assets are only searchable by explicit kind.
+    pub(crate) fn search_events_of_kind(
+        &self,
+        kind: EventKind,
+        text: &str,
+    ) -> Result<Vec<Event>, Error> {
+        if kind != crate::build_attestation::ASSET_EVENT_KIND
+            && !crate::feed::feed_displayable_event_kinds(true).contains(&kind)
+        {
+            return Ok(Vec::new());
+        }
+
+        let mut filter = Filter::new();
+        filter.add_event_kind(kind);
+        if text.is_empty() {
+            return self.find_events_by_filter(&filter, |_| true);
+        }
+
+        let re = Self::event_search_pattern(text)?;
+        self.find_events_by_filter(&filter, |event| {
+            re.is_match(&event.content)
+                || event
+                    .tags
+                    .iter()
+                    .any(|tag| (1..tag.len()).any(|i| re.is_match(tag.get_index(i))))
+        })
+    }
+
+    /// Search locally displayable events by case-insensitive content or human-readable tags.
     pub fn search_events(&self, text: &str) -> Result<Vec<Event>, Error> {
         let event_kinds = crate::feed::feed_displayable_event_kinds(true);
-
-        let needle = regex::escape(text.to_lowercase().as_str());
-        let re = regex::RegexBuilder::new(needle.as_str())
-            .unicode(true)
-            .case_insensitive(true)
-            .build()?;
+        let re = Self::event_search_pattern(text)?;
 
         let txn = self.env.read_txn()?;
         let iter = self.db_events()?.iter(&txn)?;
@@ -1882,6 +1904,14 @@ impl Storage {
         });
 
         Ok(events)
+    }
+
+    fn event_search_pattern(text: &str) -> Result<regex::Regex, Error> {
+        let needle = regex::escape(&text.to_lowercase());
+        Ok(regex::RegexBuilder::new(&needle)
+            .unicode(true)
+            .case_insensitive(true)
+            .build()?)
     }
 
     async fn switch_to_rumor<'a>(

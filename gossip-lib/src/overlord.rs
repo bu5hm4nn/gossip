@@ -8,6 +8,7 @@ use crate::error::{Error, ErrorKind};
 use crate::feed::FeedKind;
 use crate::filter_set::{FeedRange, FilterSet};
 use crate::globals::GLOBALS;
+use crate::local_search_query::LocalSearchQuery;
 use crate::manager;
 use crate::minion::MinionExitReason;
 use crate::misc::{Private, ZapState};
@@ -154,6 +155,7 @@ impl Overlord {
         if GLOBALS.wait_for_login.load(Ordering::Relaxed) {
             GLOBALS.wait_for_login_notify.notified().await;
         }
+        GLOBALS.build_attestations.stop();
 
         // Check for shutdown (we might not have gotten a login)
         if *self.read_runstate.borrow() == RunState::ShuttingDown {
@@ -773,6 +775,17 @@ impl Overlord {
             }
             ToOverlordMessage::SearchRelays(text) => {
                 Self::search_relays(text)?;
+            }
+            ToOverlordMessage::FetchBuildAttestations {
+                request,
+                version,
+                commit,
+            } => {
+                GLOBALS.build_attestations.track(request, version, commit);
+                crate::build_attestation::fetch().await?;
+            }
+            ToOverlordMessage::StopTrackingBuildAttestations => {
+                GLOBALS.build_attestations.stop();
             }
             ToOverlordMessage::SetActivePerson(pubkey) => {
                 Self::set_active_person(pubkey).await?;
@@ -2431,11 +2444,18 @@ impl Overlord {
 
     /// Search people and notes in the local database.
     /// Search results eventually arrive in `GLOBALS.people_search_results` and `GLOBALS.note_search_results`
-    pub fn search_locally(mut text: String) -> Result<(), Error> {
+    pub fn search_locally(text: String) -> Result<(), Error> {
         GLOBALS.people_search_results.write().clear();
         GLOBALS.note_search_results.write().clear();
 
-        if text.len() < 2 {
+        GLOBALS.searching.store(true, Ordering::Relaxed);
+        let result = Self::run_local_search(text.trim());
+        GLOBALS.searching.store(false, Ordering::Relaxed);
+        result
+    }
+
+    fn run_local_search(input: &str) -> Result<(), Error> {
+        if input.len() < 2 {
             GLOBALS
                 .status_queue
                 .write()
@@ -2443,19 +2463,47 @@ impl Overlord {
             return Ok(());
         }
 
-        GLOBALS.searching.store(true, Ordering::Relaxed);
+        let input = input.to_lowercase();
+        // A standalone Nostr reference is a lookup, not a search modifier.
+        let reference_text = input.strip_prefix("nostr:").unwrap_or(&input);
+        let reference = if reference_text
+            .contains(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '\'' | '"'))
+        {
+            None
+        } else {
+            NostrBech32::try_from_string(reference_text)
+        };
+        let query_input = if reference.is_some() {
+            reference_text
+        } else {
+            &input
+        };
+        let query = match LocalSearchQuery::parse(query_input) {
+            Ok(query) => query,
+            Err(message) => {
+                GLOBALS.status_queue.write().write(message);
+                return Ok(());
+            }
+        };
 
-        text = text.to_lowercase();
+        if let Some(kind) = query.kind {
+            let events = GLOBALS.db().search_events_of_kind(kind, &query.text)?;
+            *GLOBALS.note_search_results.write() = events;
+            return Ok(());
+        }
+        let text = query.text;
+        if text.is_empty() {
+            GLOBALS
+                .status_queue
+                .write()
+                .write("Enter text or a search modifier.".to_owned());
+            return Ok(());
+        }
 
         let mut people_search_results: Vec<Person> = Vec::new();
         let mut note_search_results: Vec<Event> = Vec::new();
 
-        // If a nostr: url, strip the 'nostr:' part
-        if text.len() >= 6 && &text[0..6] == "nostr:" {
-            text = text.split_off(6);
-        }
-
-        if let Some(nb32) = NostrBech32::try_from_string(&text) {
+        if let Some(nb32) = reference {
             match nb32 {
                 NostrBech32::CryptSec(_) => {
                     // do nothing
@@ -2578,7 +2626,7 @@ impl Overlord {
         })?);
 
         // FIXME: stop at white space
-        if let Some(hashtag) = text.strip_prefix('#') {
+        if let Some(hashtag) = input.strip_prefix('#') {
             let hashtag = hashtag.to_string();
             let ids = GLOBALS.db().get_event_ids_with_hashtag(&hashtag)?;
             for id in ids {
@@ -2593,8 +2641,6 @@ impl Overlord {
 
         *GLOBALS.people_search_results.write() = people_search_results;
         *GLOBALS.note_search_results.write() = note_search_results;
-
-        GLOBALS.searching.store(false, Ordering::Relaxed);
 
         Ok(())
     }
@@ -4246,5 +4292,70 @@ fn work_logger(work_receiver: mpsc::Receiver<u8>, powint: u8) {
                 .write()
                 .write(format!("PoW: {work}/{powint}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_attestation::ASSET_EVENT_KIND;
+    use nostr_types::Identity;
+
+    #[tokio::test]
+    async fn local_kind_search_finds_cached_assets_without_broadening_text_search() {
+        let db = crate::storage::test_storage();
+        db.init().await.unwrap();
+        let signer = Identity::generate("test-only", 2).unwrap();
+        let pubkey = signer.public_key().unwrap();
+        let term = "local-kind-search-fixture";
+        let mut ids = Vec::new();
+        for (kind, tag) in [
+            (ASSET_EVENT_KIND, Tag::new(&["l", "rebuild", term])),
+            (ASSET_EVENT_KIND, Tag::new(&["l", "another asset"])),
+            (EventKind::TextNote, Tag::new(&["t", term])),
+        ] {
+            let event = signer
+                .sign_event(PreEvent {
+                    pubkey,
+                    created_at: Unixtime(ids.len() as i64 + 1),
+                    kind,
+                    tags: vec![tag],
+                    content: if kind == EventKind::TextNote {
+                        "kind:3063".to_owned()
+                    } else {
+                        String::new()
+                    },
+                })
+                .await
+                .unwrap();
+            db.write_event(&event, None).await.unwrap();
+            ids.push(event.id);
+        }
+
+        let search = |text: &str| {
+            Overlord::search_locally(text.to_owned()).unwrap();
+            GLOBALS.note_search_results.read().clone()
+        };
+        let assets = search("  kind:3063 ");
+        assert!(assets.iter().all(|event| event.kind == ASSET_EVENT_KIND));
+        assert!(assets.iter().any(|event| event.id == ids[0]));
+        assert!(assets.iter().any(|event| event.id == ids[1]));
+
+        let matching_assets = search(&format!("{term} KIND:3063"));
+        assert_eq!(matching_assets.len(), 1);
+        assert_eq!(matching_assets[0].id, ids[0]);
+
+        let matching_notes = search(term);
+        assert_eq!(matching_notes.len(), 1);
+        assert_eq!(matching_notes[0].id, ids[2]);
+        let literal = search(r#""kind:3063""#);
+        assert_eq!(literal.len(), 1);
+        assert_eq!(literal[0].id, ids[2]);
+
+        let reference = format!("nostr:{}", ids[0].as_bech32_string());
+        let referenced = search(&reference);
+        assert_eq!(referenced.len(), 1);
+        assert_eq!(referenced[0].id, ids[0]);
+        assert!(search(&format!("'{reference}'")).is_empty());
     }
 }

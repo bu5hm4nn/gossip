@@ -23,7 +23,6 @@ use gossip_lib::{relay, DmChannel, FeedKind, Person, PersonTable, Table, ZapStat
 use nostr_types::{
     Event, EventDelegation, EventKind, EventReference, IdHex, NAddr, NEvent, NostrUrl, UncheckedUrl,
 };
-use serde::Serialize;
 
 const CONTENT_MARGIN_RIGHT: i8 = 35;
 
@@ -502,10 +501,11 @@ pub fn render_note_inside_framing(
 
                         ui.add_space(8.0);
 
-                        if note.event.pow() > 0 {
+                        let pow = gossip_lib::proof_of_work::committed_work(&note.event);
+                        if pow > 0 {
                             let color = app.theme.notice_marker_text_color();
                             ui.label(
-                                RichText::new(format!("POW={}", note.event.pow()))
+                                RichText::new(format!("POW={pow}"))
                                     .color(color)
                                     .text_style(TextStyle::Small),
                             );
@@ -1783,31 +1783,9 @@ fn note_actions(
                             if let Some((id, json)) = &app.render_raw {
                                 ui.heading(id.as_bech32_string());
                                 ui.add_space(20.0);
-                                app.vert_scroll_area()
-                                    .show(ui, |ui| {
-                                        if let Ok(obj) = serde_json::from_str::<serde_json::Value>(json) {
-                                            let mut writer = Vec::new();
-                                            let formatter =
-                                                serde_json::ser::PrettyFormatter::with_indent(b"  ");
-                                            let mut ser = serde_json::Serializer::with_formatter(
-                                                &mut writer,
-                                                formatter,
-                                            );
-
-                                            if obj.serialize(&mut ser).is_ok() {
-                                                if let Ok(str) = String::from_utf8(writer) {
-                                                    egui_extras::syntax_highlighting::code_view_ui(
-                                                        ui,
-                                                        &egui_extras::syntax_highlighting::CodeTheme::from_style(
-                                                            ui.style(),
-                                                        ),
-                                                        &str,
-                                                        "json",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    });
+                                app.vert_scroll_area().show(ui, |ui| {
+                                    widgets::show_json(ui, json);
+                                });
                             }
                         });
                     }),

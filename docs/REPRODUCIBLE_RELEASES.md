@@ -67,6 +67,12 @@ gpg --digest-algo SHA512 --armor --detach-sign macos-attestation.txt
 
 Another reviewer can verify the detached signature and compare the statement's commit, scope, and receipt with their own build. Verify the signing key fingerprint independently; a matching signature alone does not establish the builder's identity.
 
+### Draft an unsigned Nostr attestation
+
+The [Nostr build attestation guide](BUILD_ATTESTATIONS.md) explains how to draft,
+mine, sign, and publish a claim for the executable you built. That workflow is
+separate from the installer comparison and GPG receipt above.
+
 ## Toolchain trust boundary
 
 Use the official prebuilt Rust release as a trusted input; we do not plan to bootstrap Rust itself. The [Rust 1.100.1 release manifest](https://static.rust-lang.org/dist/channel-rust-1.100.1.toml) has SHA-256 `5b7037aed7436905b9c8ebc5af92554df9e045408a294a8f08f216ff7687d273` and lists the archive hashes for `rustc`, Cargo, and `rust-std` on each target. Verify the archives against that manifest when provisioning release toolchains. Matching `rustc --version` alone is not enough: use the same official distribution locally and in CI, rather than mixing in Homebrew-built Rust. Verify the native SDK and linker separately.
