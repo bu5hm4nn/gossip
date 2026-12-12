@@ -36,6 +36,7 @@ macro_rules! write_setting {
 mod assets;
 mod dm_chat_list;
 mod emojis;
+mod event;
 mod feed;
 mod handler;
 mod help;
@@ -157,6 +158,7 @@ pub fn run() -> Result<(), Error> {
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
     DmChatList,
+    Event(Id),
     Feed(FeedKind),
     HandlerKinds,
     Handlers(EventKind),
@@ -200,6 +202,7 @@ impl Page {
     pub fn to_readable(&self) -> (&'static str /* Category */, String /* Name */) {
         match self {
             Page::DmChatList => (SubMenu::Feeds.as_str(), "Private msgs".into()),
+            Page::Event(_) => ("Event", "Event".into()),
             Page::Feed(feedkind) => ("Feed", feedkind.to_string()),
             Page::HandlerKinds => ("Event Handlers", "Event Handlers".into()),
             Page::Handlers(kind) => ("Event Handler", format!("{:?}", kind)),
@@ -2485,6 +2488,7 @@ impl eframe::App for GossipUi {
                 self.begin_ui(ui);
                 match self.page {
                     Page::DmChatList => dm_chat_list::update(self, ctx, frame, ui),
+                    Page::Event(id) => event::update(self, ui, id),
                     Page::Feed(_) => feed::update(self, ctx, ui),
                     Page::HandlerKinds => handler::update_all_kinds(self, ctx, ui),
                     Page::Handlers(kind) => handler::update_kind(self, ctx, ui, kind),

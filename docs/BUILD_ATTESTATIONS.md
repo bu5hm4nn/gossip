@@ -64,6 +64,8 @@ gossip import_event signed.json
 
 Then open **Help → About** in the exact executable you attested. The viewing profile must directly follow the signing key. If you are testing with two profiles, sign with the builder profile and import with the viewing profile. Recompiling or replacing the executable between drafting and viewing can change its hash.
 
+Click on an an attesting user's name in **Help → About** to inspect or copy the complete signed event. You can also open a cached attestation by searching **Search Local** for `kind:3063` or an attestation's `note1…` or `nevent1…` reference, even if it does not match the running build.
+
 ## Event format and what Gossip counts
 
 The claim is a regular **kind `3063`** asset event using [draft NIP-82](https://github.com/nostr-protocol/nips/pull/1336), with a [NIP-32 self-label](https://github.com/nostr-protocol/nips/blob/master/32.md) that distinguishes a rebuild from ordinary asset metadata:

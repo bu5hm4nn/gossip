@@ -103,6 +103,8 @@ mod filter_set;
 mod globals;
 pub use globals::{Globals, GLOBALS};
 
+mod local_search_query;
+
 pub mod manager;
 
 mod media;

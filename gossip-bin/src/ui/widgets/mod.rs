@@ -18,6 +18,7 @@ pub use copy_button::{CopyButton, COPY_SYMBOL_SIZE};
 
 mod nav_item;
 use eframe::egui::{vec2, Color32, FontId, Galley, Pos2, Rect};
+use egui_extras::syntax_highlighting::{code_view_ui, CodeTheme};
 use egui_winit::egui::text::LayoutJob;
 use egui_winit::egui::{
     self, Align, CornerRadius, FontSelection, Response, RichText, Sense, Ui, WidgetText,
@@ -112,18 +113,13 @@ pub fn paint_count_badge_colored(
     let painter = ui.painter();
     let background = painter.add(egui::Shape::Noop);
     let pos = label.rect.right_center() + vec2(10.0, 1.0);
-    let text_color = if theme.dark_mode {
-        theme.neutral_900()
-    } else {
-        theme.neutral_100()
-    };
     let rect = painter
         .text(
             pos,
             egui::Align2::LEFT_CENTER,
             count.to_string(),
             FontId::proportional(8.0),
-            text_color,
+            badge_text_color(theme),
         )
         .expand2(vec2(5.0, 2.0))
         .translate(vec2(0.0, -1.0));
@@ -135,6 +131,75 @@ pub fn paint_count_badge_colored(
             color.unwrap_or(theme.accent_color()),
         ),
     );
+}
+
+/// Paint a clickable help badge beside a label and render the supplied UI in its popup.
+pub fn paint_help_badge(
+    ui: &mut Ui,
+    theme: &Theme,
+    label: &Response,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let size = vec2(20.0, 20.0);
+    let beside_label = Rect::from_center_size(label.rect.right_center() + vec2(16.0, 0.0), size);
+    let right_edge = ui.max_rect().right().min(ui.clip_rect().right());
+    let rect = if beside_label.right() <= right_edge {
+        beside_label
+    } else {
+        ui.allocate_space(size).1
+    };
+    let response = ui
+        .interact(rect, label.id.with("help_badge"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Help")
+    });
+
+    let fill = if response.hovered() || response.has_focus() {
+        if ui.visuals().dark_mode {
+            theme.accent_dark_b20()
+        } else {
+            theme.accent_light_b20()
+        }
+    } else {
+        theme.accent_color()
+    };
+    let painter = ui.painter();
+    painter.circle_filled(rect.center(), 7.0, fill);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        FontId::new(10.0, egui::FontFamily::Name("Bold".into())),
+        badge_text_color(theme),
+    );
+
+    let popup_id = response.id.with("popup");
+    if response.clicked() {
+        ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+    }
+    egui::popup::popup_below_widget(
+        ui,
+        popup_id,
+        &response,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_max_width(380.0);
+            add_contents(ui);
+        },
+    );
+}
+
+fn badge_text_color(theme: &Theme) -> Color32 {
+    if theme.dark_mode {
+        theme.neutral_900()
+    } else {
+        theme.neutral_100()
+    }
+}
+
+pub(super) fn show_json(ui: &mut Ui, json: &str) {
+    code_view_ui(ui, &CodeTheme::from_style(ui.style()), json, "json");
 }
 
 /// Create a label which truncates after max_width

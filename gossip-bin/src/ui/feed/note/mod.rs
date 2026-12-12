@@ -23,7 +23,6 @@ use gossip_lib::{relay, DmChannel, FeedKind, Person, PersonTable, Table, ZapStat
 use nostr_types::{
     Event, EventDelegation, EventKind, EventReference, IdHex, NAddr, NEvent, NostrUrl, UncheckedUrl,
 };
-use serde::Serialize;
 
 const CONTENT_MARGIN_RIGHT: i8 = 35;
 
@@ -1784,31 +1783,9 @@ fn note_actions(
                             if let Some((id, json)) = &app.render_raw {
                                 ui.heading(id.as_bech32_string());
                                 ui.add_space(20.0);
-                                app.vert_scroll_area()
-                                    .show(ui, |ui| {
-                                        if let Ok(obj) = serde_json::from_str::<serde_json::Value>(json) {
-                                            let mut writer = Vec::new();
-                                            let formatter =
-                                                serde_json::ser::PrettyFormatter::with_indent(b"  ");
-                                            let mut ser = serde_json::Serializer::with_formatter(
-                                                &mut writer,
-                                                formatter,
-                                            );
-
-                                            if obj.serialize(&mut ser).is_ok() {
-                                                if let Ok(str) = String::from_utf8(writer) {
-                                                    egui_extras::syntax_highlighting::code_view_ui(
-                                                        ui,
-                                                        &egui_extras::syntax_highlighting::CodeTheme::from_style(
-                                                            ui.style(),
-                                                        ),
-                                                        &str,
-                                                        "json",
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    });
+                                app.vert_scroll_area().show(ui, |ui| {
+                                    widgets::show_json(ui, json);
+                                });
                             }
                         });
                     }),

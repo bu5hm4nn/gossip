@@ -116,7 +116,7 @@ fn show_attestations(app: &mut GossipUi, ui: &mut Ui) {
             ui.label("No attestations seen from accounts you follow.");
         }
         Ok(signers) => {
-            let mut selected = None;
+            let mut page = None;
             ui.horizontal(|ui| {
                 let mut signers = signers.iter().peekable();
                 while let Some(signer) = signers.next() {
@@ -125,15 +125,15 @@ fn show_attestations(app: &mut GossipUi, ui: &mut Ui) {
                         .on_hover_text(signer.pubkey.as_bech32_string())
                         .clicked()
                     {
-                        selected = Some(signer.pubkey);
+                        page = Some(Page::Event(signer.event_id));
                     }
                     if signers.peek().is_some() {
                         ui.label(", ");
                     }
                 }
             });
-            if let Some(pubkey) = selected {
-                app.set_page(ui.ctx(), Page::Person(pubkey));
+            if let Some(page) = page {
+                app.set_page(ui.ctx(), page);
             }
         }
     }

@@ -4,7 +4,7 @@ use crate::comms::{RelayConnectionReason, RelayJob, ToMinionPayload, ToMinionPay
 use crate::executable_hash::{self, ExecutableHashes};
 use crate::filter_set::FilterSet;
 use crate::{manager, proof_of_work, Error, PersonList, Relay, Storage, UserIdentity, GLOBALS};
-use nostr_types::{Event, EventKind, Filter, PreEvent, PublicKey, Tag, Unixtime};
+use nostr_types::{Event, EventKind, Filter, Id, PreEvent, PublicKey, Tag, Unixtime};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -12,13 +12,15 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 pub const GOSSIP_APP_ID: &str = "com.github.bu5hm4nn.gossip";
+/// The NIP-82 asset kind, also used for Gossip rebuild claims.
+pub const ASSET_EVENT_KIND: EventKind = EventKind::Other(3063);
 const NAMESPACE: &str = "gossip.build-attestation.v1";
-const KIND: EventKind = EventKind::Other(3063);
 pub(crate) const SUBSCRIPTION: &str = "build_attestations";
 const LOGIN_REQUEST: u64 = 0;
 
 /// A signer in the cached attestation snapshot.
 pub struct AttestationSigner {
+    pub event_id: Id,
     pub pubkey: PublicKey,
     pub name: String,
 }
@@ -134,6 +136,7 @@ fn load_signers(lookup: Lookup) -> AttestationSnapshot {
     Ok(events
         .into_iter()
         .map(|event| AttestationSigner {
+            event_id: event.id,
             pubkey: event.pubkey,
             name: crate::names::best_name_from_pubkey_lookup(&event.pubkey),
         })
@@ -222,7 +225,7 @@ fn draft_for_build(
     let mime = executable_mime(build.platform)
         .ok_or_else(|| Error::from("Unsupported attestation platform"))?;
     let draft = AttestationDraft {
-        kind: KIND,
+        kind: ASSET_EVENT_KIND,
         created_at,
         tags: vec![
             Tag::new(&["i", build.app_id]),
@@ -348,7 +351,7 @@ fn newest_per_author(
 
 pub(crate) fn filter_for_digest(sha256: String) -> Filter {
     let mut filter = Filter {
-        kinds: vec![KIND],
+        kinds: vec![ASSET_EVENT_KIND],
         ..Default::default()
     };
     filter.set_tag_values('x', vec![sha256]);
@@ -382,7 +385,7 @@ pub(crate) async fn fetch() -> Result<(), Error> {
 }
 
 pub(crate) fn is_claim(event: &Event) -> bool {
-    event.kind == KIND && has_rebuild_label(&event.tags)
+    event.kind == ASSET_EVENT_KIND && has_rebuild_label(&event.tags)
 }
 
 pub(crate) fn valid_claim(event: &Event) -> bool {
@@ -391,7 +394,7 @@ pub(crate) fn valid_claim(event: &Event) -> bool {
 }
 
 fn valid_claim_fields(kind: EventKind, tags: &[Tag], content: &str) -> bool {
-    kind == KIND
+    kind == ASSET_EVENT_KIND
         && content.is_empty()
         && has_rebuild_label(tags)
         && tags
@@ -443,7 +446,7 @@ fn lower_hex(value: &str, len: usize) -> bool {
 mod tests {
     use super::*;
     use crate::misc::Private;
-    use nostr_types::{Id, Identity, PreEvent, Unixtime};
+    use nostr_types::Identity;
 
     fn hashes() -> ExecutableHashes {
         ExecutableHashes {
@@ -457,7 +460,7 @@ mod tests {
             .sign_event(PreEvent {
                 pubkey: identity.public_key().unwrap(),
                 created_at: time,
-                kind: KIND,
+                kind: ASSET_EVENT_KIND,
                 tags: vec![
                     Tag::new(&["i", GOSSIP_APP_ID]),
                     Tag::new(&["version", "0.15.0"]),
