@@ -62,6 +62,8 @@ fn build_details(app: &mut GossipUi, ui: &mut Ui) {
             ui.label(RichText::new("BUILD VERSION").weak().small());
             ui.add(egui::Label::new(RichText::new(&app.about.version).strong()).selectable(true));
             ui.add_space(12.0);
+            show_source_revision(app, ui);
+            ui.add_space(12.0);
             ui.label(RichText::new("EXECUTABLE HASH").weak().small());
             match gossip_lib::executable_hash::result() {
                 None => {
@@ -76,6 +78,27 @@ fn build_details(app: &mut GossipUi, ui: &mut Ui) {
             }
             show_attestations(app, ui);
         });
+}
+
+fn show_source_revision(app: &GossipUi, ui: &mut Ui) {
+    ui.label(RichText::new("SOURCE COMMIT").weak().small());
+    let commit = env!("GIT_HASH");
+    if commit.is_empty() {
+        ui.weak("Not recorded in this build");
+        return;
+    }
+
+    ui.horizontal(|ui| {
+        let width = width_before_copy_icon(ui);
+        widgets::truncated_middle_label(
+            ui,
+            commit,
+            width,
+            format!("git checkout --detach {commit}"),
+        );
+        copy_icon(app, ui, commit, "Copy full Git commit");
+    });
+    ui.weak("Check out this commit and use the release build recipe to try to reproduce this executable.");
 }
 
 fn show_hash(app: &GossipUi, ui: &mut Ui, hash: &str) {
