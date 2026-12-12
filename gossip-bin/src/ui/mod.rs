@@ -1707,54 +1707,57 @@ impl GossipUi {
         match GLOBALS.media.get_image(&url, volatile, file_metadata) {
             MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
             MediaLoadingResult::Loading => {
-                if let Some(fm) = file_metadata {
-                    let (w, h) = match fm.dim {
-                        Some((w, h)) => (w, h),
-                        None => (400, 400),
-                    };
-                    if let Some(bh) = &fm.blurhash {
-                        if let Some(texture_handle) = self.blurs.get(&url) {
-                            return MediaLoadingResult::Ready(texture_handle.clone());
-                        } else {
-                            if let Ok(rgba_image) =
-                                blurhash::decode_image(bh, w as u32, h as u32, 1.0)
-                            {
-                                let current_size =
-                                    [rgba_image.width() as usize, rgba_image.height() as usize];
-                                let pixels = rgba_image.as_flat_samples();
-                                let color_image = ColorImage::from_rgba_unmultiplied(
-                                    current_size,
-                                    pixels.as_slice(),
-                                );
-                                let texture_handle = ctx.load_texture(
-                                    url.as_str().to_owned(),
-                                    color_image,
-                                    TextureOptions::default(),
-                                );
-                                self.blurs.insert(url, texture_handle.clone());
-                                return MediaLoadingResult::Ready(texture_handle);
-                            }
-                        }
+                let Some(metadata) = file_metadata else {
+                    return MediaLoadingResult::Loading;
+                };
+                if let Some(texture) = self.blurs.get(&url) {
+                    return MediaLoadingResult::Ready(texture.clone());
+                }
+                let max_texture_side = ctx.input(|input| input.max_texture_side);
+                if let Some(preview) = GLOBALS.media.blurhash_preview(metadata, max_texture_side) {
+                    if let Ok(texture) = Self::upload_media_texture(ctx, &url, &preview) {
+                        self.blurs.insert(url, texture.clone());
+                        return MediaLoadingResult::Ready(texture);
                     }
                 }
                 MediaLoadingResult::Loading
             }
-            MediaLoadingResult::Ready(rgba_image) => {
-                let current_size = [rgba_image.width() as usize, rgba_image.height() as usize];
-                let pixels = rgba_image.as_flat_samples();
-                let color_image =
-                    ColorImage::from_rgba_unmultiplied(current_size, pixels.as_slice());
-                let texture_handle = ctx.load_texture(
-                    url.as_str().to_owned(),
-                    color_image,
-                    TextureOptions::default(),
-                );
-
-                self.images.insert(url, texture_handle.clone());
-                MediaLoadingResult::Ready(texture_handle)
+            MediaLoadingResult::Ready(image) => {
+                match Self::upload_media_texture(ctx, &url, &image) {
+                    Ok(texture) => {
+                        self.images.insert(url, texture.clone());
+                        MediaLoadingResult::Ready(texture)
+                    }
+                    Err(error) => {
+                        GLOBALS
+                            .media
+                            .set_has_failed(&url.to_unchecked_url(), error.clone());
+                        MediaLoadingResult::Failed(error)
+                    }
+                }
             }
             MediaLoadingResult::Failed(s) => MediaLoadingResult::Failed(s),
         }
+    }
+
+    fn upload_media_texture(
+        ctx: &Context,
+        url: &Url,
+        image: &image::RgbaImage,
+    ) -> Result<TextureHandle, String> {
+        let size = [image.width() as usize, image.height() as usize];
+        let max_texture_side = ctx.input(|input| input.max_texture_side);
+        if size
+            .iter()
+            .any(|&side| side == 0 || side > max_texture_side)
+        {
+            return Err(format!(
+                "Cannot render a {}×{} image (texture limit: {max_texture_side} pixels per side)",
+                size[0], size[1]
+            ));
+        }
+        let color_image = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+        Ok(ctx.load_texture(url.as_str(), color_image, TextureOptions::default()))
     }
 
     #[cfg(feature = "video-ffmpeg")]

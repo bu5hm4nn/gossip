@@ -2470,7 +2470,6 @@ name = "gossip"
 version = "0.15.0"
 dependencies = [
  "bech32",
- "blurhash",
  "chrono",
  "console-subscriber",
  "eframe",
