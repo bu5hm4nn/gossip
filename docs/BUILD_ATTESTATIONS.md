@@ -30,7 +30,7 @@ If you cannot run the executable, for example after a cross-build, draft from th
 
 ```sh
 python3 packaging/attest-nostr.py \
-  --version 0.15.0 --commit "$(git rev-parse HEAD)" --target darwin-x86_64 \
+  --version 0.14.1 --commit "$(git rev-parse HEAD)" --target darwin-x86_64 \
   /path/to/Gossip.app/Contents/MacOS/gossip-bin draft.json
 ```
 

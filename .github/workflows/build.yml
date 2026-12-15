@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing fork release tag (e.g. v0.15.0-bu5hm4nn); leave blank for a rehearsal
+        description: Existing fork release tag (e.g. v0.14.1-bu5hm4nn); leave blank for a rehearsal
         type: string
         required: false
 

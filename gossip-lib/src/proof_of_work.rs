@@ -72,7 +72,8 @@ fn mine(
                     candidate.tags[index].set_index(1, nonce.to_string());
                     let id = candidate
                         .hash()
-                        .inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
+                        .inspect_err(|_| stop.store(true, Ordering::Relaxed))
+                        .map_err(Error::from)?;
                     let work = leading_zero_bits(&id.0).min(u32::from(u8::MAX)) as u8;
                     if work >= target {
                         stop.store(true, Ordering::Relaxed);
@@ -93,7 +94,7 @@ fn mine(
                     };
                     nonce = next;
                 }
-                Ok::<_, nostr_types::Error>(None)
+                Ok::<_, Error>(None)
             });
             match handle {
                 Ok(handle) => workers.push(handle),
