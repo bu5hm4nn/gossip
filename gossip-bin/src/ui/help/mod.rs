@@ -79,6 +79,6 @@ pub(super) fn update(app: &mut GossipUi, ctx: &Context, _frame: &mut eframe::Fra
     } else if app.page == Page::HelpStats {
         stats::update(app, ctx, _frame, ui);
     } else if app.page == Page::HelpAbout {
-        about::update(app, ctx, _frame, ui);
+        about::update(app, ui);
     }
 }

@@ -149,7 +149,10 @@ impl std::fmt::Display for ErrorKind {
             NoPrivateKey => write!(f, "No private key is available."),
             NoPublicKey => write!(f, "No public key identity available."),
             PublicKeyImportWouldReplaceSigner => {
-                write!(f, "A public key cannot replace an existing signing identity.")
+                write!(
+                    f,
+                    "A public key cannot replace an existing signing identity."
+                )
             }
             NoRelay => write!(f, "Could not determine a relay to use."),
             NotAPersonListEvent => write!(f, "Not a person list event"),

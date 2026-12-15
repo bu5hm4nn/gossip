@@ -24,6 +24,15 @@ pub async fn process_new_event(
     verify: bool,
     process_even_if_duplicate: bool,
 ) -> Result<(), Error> {
+    let attestation_query = subscription
+        .as_deref()
+        .and_then(|s| s.strip_prefix("temp_"))
+        == Some(crate::build_attestation::SUBSCRIPTION);
+    let rebuild_claim = crate::build_attestation::is_claim(event);
+    if (attestation_query || rebuild_claim) && !crate::build_attestation::valid_claim(event) {
+        return Ok(());
+    }
+
     // Now
     let now = Unixtime::now();
 
@@ -181,6 +190,9 @@ pub async fn process_new_event(
     } else {
         // This will ignore if it is already there
         GLOBALS.db().write_event(event, None).await?;
+        if rebuild_claim && !duplicate {
+            GLOBALS.build_attestations.refresh();
+        }
     }
 
     // Log
@@ -264,6 +276,9 @@ pub async fn process_new_event(
     // affect their rendering.
     let invalid_ids = process_relationships_of_event(event, None).await?;
     GLOBALS.ui_invalidate_notes(&invalid_ids);
+    if event.kind == EventKind::EventDeletion {
+        GLOBALS.build_attestations.refresh();
+    }
 
     if event.kind.is_feed_displayable() {
         process_feed_displayable_content(event, seen_on.as_ref(), now)?;

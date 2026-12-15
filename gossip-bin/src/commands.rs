@@ -6,7 +6,10 @@ use nostr_types::{
 use std::collections::HashSet;
 use std::env;
 use std::time::Duration;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+mod build_attestation;
+pub(crate) use build_attestation::{draft as draft_build_attestation, DRAFT_COMMAND_NAME};
 
 #[derive(Debug, Clone)]
 pub struct Command {
@@ -96,6 +99,7 @@ const COMMANDS: &[Command] = &[
         usage_params: "<relayurl>",
         desc: "Set a relay rank to 0 so it will never connect, and also hide form thie list. This is better than delete because deleted relays quickly come back with default settings."
     },
+    build_attestation::DRAFT,
     Command {
         cmd: "dump_handlers",
         usage_params: "",
@@ -148,8 +152,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         cmd: "import_event",
-        usage_params: "<event_json>",
-        desc: "import and process a JSON event",
+        usage_params: "<event.json|event_json|->",
+        desc: "verify and import a signed event from a file, inline JSON, or stdin",
     },
     Command {
         cmd: "import_lmdb_events",
@@ -271,6 +275,7 @@ const COMMANDS: &[Command] = &[
         usage_params: "",
         desc: "Reset allow connection settings on all relays (to unstated)",
     },
+    build_attestation::SIGN,
     Command {
         cmd: "theme",
         usage_params: "<dark | light>",
@@ -298,9 +303,7 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
-pub async fn handle_command(mut args: env::Args) -> Result<bool, Error> {
-    let command_string = args.next().unwrap(); // must be there or we would not have been called
-
+pub async fn handle_command(command_string: String, args: env::Args) -> Result<bool, Error> {
     let mut command: Option<Command> = None;
     for c in COMMANDS.iter() {
         if command_string == c.cmd {
@@ -369,6 +372,7 @@ pub async fn handle_command(mut args: env::Args) -> Result<bool, Error> {
         "reprocess_relay_lists" => reprocess_relay_lists()?,
         "reset_relay_auth" => reset_relay_auth()?,
         "reset_relay_connect" => reset_relay_connect()?,
+        "sign_build_attestation" => build_attestation::sign(args).await?,
         "theme" => {
             set_theme(command, args)?;
             return Ok(false);
@@ -930,27 +934,28 @@ async fn import_public_key(cmd: Command, mut args: env::Args) -> Result<(), Erro
 }
 
 pub async fn import_event(cmd: Command, mut args: env::Args) -> Result<(), Error> {
-    let event = match args.next() {
-        Some(json) => {
-            let e: Event = serde_json::from_str(&json)?;
-            e
-        }
-        None => return cmd.usage("Missing event parameter".to_string()),
+    let (Some(input), None) = (args.next(), args.next()) else {
+        return cmd.usage("Expected one filename, inline event JSON, or - for stdin".to_owned());
     };
-
-    login().await?;
-
-    let job = tokio::task::spawn(Box::pin(async move {
-        if let Err(e) =
-            gossip_lib::process::process_new_event(&event, None, None, false, true).await
-        {
-            println!("ERROR: {}", e);
-        }
-    }));
-
-    GLOBALS.runtime.block_on(job)?;
-
-    println!("Ok.");
+    let event: Event = if input == "-" {
+        serde_json::from_reader(std::io::stdin().lock())?
+    } else if input.trim_start().starts_with('{') {
+        serde_json::from_str(&input)?
+    } else {
+        serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(input)?))?
+    };
+    event.verify(None)?;
+    if event.kind == EventKind::GiftWrap {
+        login().await?;
+    }
+    // Already verified above, including when an event with this ID is already in the store.
+    gossip_lib::process::process_new_event(&event, None, None, false, true).await?;
+    if !GLOBALS.db().has_event(event.id)? {
+        return Err(Error::from(
+            "Event was not accepted into the local database",
+        ));
+    }
+    println!("Imported {}", event.id.as_hex_string());
     Ok(())
 }
 
@@ -1491,15 +1496,11 @@ pub fn rename_person_list(cmd: Command, mut args: env::Args) -> Result<(), Error
 
 pub async fn login() -> Result<(), Error> {
     if !GLOBALS.identity.is_unlocked() {
-        let mut password = rpassword::prompt_password("Password: ").unwrap();
-        if GLOBALS.identity.can_sign_if_unlocked() {
-            GLOBALS.identity.unlock(&password).await?;
-        } else {
+        if !GLOBALS.identity.can_sign_if_unlocked() {
             return Err(ErrorKind::IdentityCannotSign.into());
         }
-        password.zeroize();
-    } else {
-        println!("No private key, skipping login");
+        let password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+        GLOBALS.identity.unlock(&password).await?;
     }
     Ok(())
 }

@@ -177,6 +177,19 @@ fn show_pub_key_detail(app: &mut GossipUi, ui: &mut Ui) {
 }
 
 pub(super) fn offer_unlock_priv_key(app: &mut GossipUi, ui: &mut Ui) {
+    match super::executable_hash_for_login(ui.ctx()) {
+        None => {
+            ui.label("Computing executable hash…")
+                .on_hover_text("SHA-512");
+            return;
+        }
+        Some(Err(error)) => {
+            ui.label("Could not compute executable hash. Unlock is disabled.")
+                .on_hover_text(format!("SHA-512: {error}"));
+            return;
+        }
+        Some(Ok(_)) => {}
+    }
     ui.horizontal(|ui| {
         ui.label("Passphrase: ");
         let response = ui.add(text_edit_line!(app, app.password).password(true));

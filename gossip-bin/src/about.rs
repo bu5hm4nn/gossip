@@ -26,10 +26,16 @@ impl About {
             |p| format!("{}/", p.display()),
         );
 
-        let mut version = env!("CARGO_PKG_VERSION").to_string();
-        if version.contains("unstable") {
-            let git_hash_prefix: String = env!("GIT_HASH").chars().take(8).collect();
-            version = format!("{}-{}", version, git_hash_prefix);
+        let package_version = env!("CARGO_PKG_VERSION");
+        let mut version = package_version.to_owned();
+        let suffix = env!("GOSSIP_VERSION_SUFFIX");
+        if !suffix.is_empty() {
+            version.push('-');
+            version.push_str(suffix);
+        }
+        if package_version.contains("unstable") && !env!("GIT_HASH").is_empty() {
+            version.push('-');
+            version.extend(env!("GIT_HASH").chars().take(8));
         }
 
         About {
@@ -38,7 +44,7 @@ impl About {
             description: env!("CARGO_PKG_DESCRIPTION").to_string(),
             authors: env!("CARGO_PKG_AUTHORS").to_string(),
             //repository: env!("CARGO_PKG_REPOSITORY").to_string(),
-            homepage: env!("CARGO_PKG_HOMEPAGE").to_string(),
+            homepage: env!("CARGO_PKG_REPOSITORY").to_string(),
             license: env!("CARGO_PKG_LICENSE").to_string(),
             storage_path: data_dir,
         }

@@ -1,6 +1,7 @@
 use crate::bookmarks::BookmarkList;
 use crate::error::{Error, ErrorKind};
 use crate::globals::GLOBALS;
+use crate::proof_of_work::{mine_event, MiningOptions};
 use nostr_types::{
     nip46, ContentEncryptionAlgorithm, DelegationConditions, EncryptedPrivateKey, Event, EventKind,
     ExportableSigner, Filter, Id, Identity, KeySecurity, LockableSigner, Metadata, PreEvent,
@@ -225,11 +226,22 @@ impl UserIdentity {
         zero_bits: u8,
         work_sender: Option<Sender<u8>>,
     ) -> Result<Event, Error> {
-        Ok(self
-            .inner
-            .read_arc()
-            .sign_event_with_pow(input, zero_bits, work_sender)
-            .await?)
+        self.sign_event_with_pow_options(input, zero_bits, MiningOptions::default(), work_sender)
+            .await
+    }
+
+    pub async fn sign_event_with_pow_options(
+        &self,
+        input: PreEvent,
+        zero_bits: u8,
+        options: MiningOptions,
+        work_sender: Option<Sender<u8>>,
+    ) -> Result<Event, Error> {
+        if self.public_key() != Some(input.pubkey) {
+            return Err(nostr_types::Error::InvalidPrivateKey.into());
+        }
+        let mined = mine_event(input, zero_bits, options, work_sender).await?;
+        self.sign_event(mined).await
     }
 
     pub fn key_is_exportable(&self) -> bool {

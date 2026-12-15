@@ -1,5 +1,6 @@
 use crate::blossom::{BlobDescriptor, Blossom};
 use crate::bookmarks::BookmarkList;
+use crate::build_attestation::BuildAttestations;
 use crate::client_identity::ClientIdentity;
 use crate::comms::{RelayJob, ToMinionMessage, ToOverlordMessage};
 use crate::delegation::Delegation;
@@ -211,6 +212,9 @@ pub struct Globals {
     /// Follows (we keep it in memory only, for just one person)
     pub follows: PRwLock<FollowList>,
 
+    /// Cached rebuild-attestation lookup for the About page.
+    pub build_attestations: BuildAttestations,
+
     /// Delayed posts
     pub delayed_posts: DashSet<Id>,
 
@@ -309,6 +313,7 @@ lazy_static! {
             blossom_uploads: DashMap::new(),
             followers: PRwLock::new(FollowList::default()),
             follows: PRwLock::new(FollowList::default()),
+            build_attestations: BuildAttestations::default(),
             delayed_posts: DashSet::new(),
             notify_ui_redraw: Notify::new(),
             seen_results,

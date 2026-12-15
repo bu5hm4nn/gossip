@@ -25,6 +25,7 @@ impl FeedRange {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FilterSet {
     Augments(Vec<Id>),
+    BuildAttestations(String),
     Config,
     Discover(Vec<PublicKey>),
     DmChannel(DmChannel),
@@ -61,6 +62,7 @@ impl FilterSet {
     pub fn temporary(&self) -> bool {
         match self {
             FilterSet::Augments(_) => true,
+            FilterSet::BuildAttestations(_) => true,
             FilterSet::Config => false,
             FilterSet::Discover(_) => true,
             FilterSet::DmChannel(_) => false,
@@ -105,6 +107,7 @@ impl FilterSet {
     pub fn inner_handle(&self) -> &'static str {
         match self {
             FilterSet::Augments(_) => "augments",
+            FilterSet::BuildAttestations(_) => crate::build_attestation::SUBSCRIPTION,
             FilterSet::Config => "config_feed",
             FilterSet::Discover(_) => "discover_feed",
             FilterSet::DmChannel(_) => "dm_channel",
@@ -148,6 +151,9 @@ impl FilterSet {
                 };
                 filter.set_tag_values('e', ids.iter().map(|id| id.as_hex_string()).collect());
                 Some(filter)
+            }
+            FilterSet::BuildAttestations(sha256) => {
+                Some(crate::build_attestation::filter_for_digest(sha256.clone()))
             }
             FilterSet::Config => {
                 let pubkey = GLOBALS.identity.public_key()?;

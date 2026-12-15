@@ -34,7 +34,10 @@ impl Minion {
                     //
                     // exclude temp_ feeds that get rewritten as we are likely to get data
                     // from the previous version of said filter.
-                    if !handle.starts_with("temp_") {
+                    if !handle.starts_with("temp_")
+                        || handle.strip_prefix("temp_")
+                            == Some(crate::build_attestation::SUBSCRIPTION)
+                    {
                         let mut it_matches = false;
                         if sub.get_filter().event_matches(&event) {
                             it_matches = true;

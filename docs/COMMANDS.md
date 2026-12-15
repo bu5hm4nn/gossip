@@ -65,6 +65,26 @@ Start gossip with the selected theme
 
 ## Commands that operate in the terminal and then exit
 
+### Draft and sign a build attestation
+
+See [Attest a Gossip build on Nostr](BUILD_ATTESTATIONS.md) for the full workflow.
+
+```sh
+gossip draft_build_attestation > draft.json
+gossip sign_build_attestation draft.json > signed.json
+```
+
+`draft_build_attestation [--version VERSION]` hashes the running executable and
+writes unsigned kind-3063 JSON. It needs no profile or keys. The Cargo version
+is the default; use `--version` if the NIP-82 release publishes a different one.
+The command requires a supported platform and a full Git commit recorded at build time.
+
+`sign_build_attestation [--threads N] <draft.json|->` accepts a file or stdin.
+It mines 30-bit PoW at normal priority using all available CPU cores by default,
+then uses the same password prompt as `gossip login` to unlock the active profile
+for signing. It writes signed JSON to stdout without importing or publishing it.
+Prompts and mining status do not go to stdout.
+
 ### add_person_list
 
 Createe a new person list with the given name.
@@ -168,9 +188,13 @@ Import encrypted private key
 
 ### import_event
 
-Import and process a JSON event
+Verify and import a signed Nostr event into the active profile's local database.
+This does not publish to relays. Public events do not require unlocking a key.
 
-**usage**:  `gossip import_event <event_json>`
+**usage**: `gossip import_event <event.json|event_json|->`
+
+For example, `gossip import_event signed.json` reads a file. Use `-` to read stdin
+or pass a quoted JSON object directly.
 
 ### print_event
 

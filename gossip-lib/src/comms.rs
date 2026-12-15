@@ -178,6 +178,16 @@ pub enum ToOverlordMessage {
     /// Calls [search](crate::Overlord::search_locally)
     SearchLocally(String),
 
+    /// Prepare local executable rebuild attestations and fetch more from relays.
+    FetchBuildAttestations {
+        request: u64,
+        version: &'static str,
+        commit: &'static str,
+    },
+
+    /// Stop preparing attestation snapshots when About is closed.
+    StopTrackingBuildAttestations,
+
     /// Calls [search](crate::Overlord::search_relays)
     SearchRelays(String),
 
@@ -308,6 +318,7 @@ pub enum RelayConnectionReason {
     Counting,
     Discovery,
     FetchAugments,
+    FetchBuildAttestations,
     FetchDirectMessages,
     FetchContacts,
     FetchEvent,
@@ -345,6 +356,7 @@ impl RelayConnectionReason {
             Counting => "Counting",
             FetchInbox => "Searching for inbox of us",
             FetchAugments => "Fetching events that augment other events (likes, zaps, deletions)",
+            FetchBuildAttestations => "Fetching executable rebuild attestations",
             FetchDirectMessages => "Fetching direct messages",
             FetchEvent => "Fetching a particular event",
             FetchMetadata => "Fetching metadata for a person",
@@ -375,6 +387,7 @@ impl RelayConnectionReason {
             Counting => false,
             FetchInbox => true,
             FetchAugments => false,
+            FetchBuildAttestations => false,
             FetchDirectMessages => true,
             FetchEvent => false,
             FetchMetadata => false,

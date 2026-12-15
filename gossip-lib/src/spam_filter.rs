@@ -68,7 +68,7 @@ pub fn load_script(engine: &Engine) -> Option<AST> {
 pub fn filter_event(event: Event, caller: EventFilterCaller, spamsafe: bool) -> EventFilterAction {
     // these are the same whether in giftwrap or noto
     let id = event.id;
-    let pow = event.pow();
+    let pow = crate::proof_of_work::committed_work(&event);
 
     if GLOBALS.spam_filter.is_none() {
         EventFilterAction::Allow

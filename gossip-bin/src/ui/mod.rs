@@ -36,6 +36,7 @@ macro_rules! write_setting {
 mod assets;
 mod dm_chat_list;
 mod emojis;
+mod event;
 mod feed;
 mod handler;
 mod help;
@@ -57,8 +58,6 @@ use crate::unsaved_settings::UnsavedSettings;
 #[cfg(feature = "video-ffmpeg")]
 use core::cell::RefCell;
 use eframe::egui;
-use eframe::egui::vec2;
-use eframe::egui::FontId;
 use egui::widgets::Slider;
 use egui::{
     Align, Color32, ColorImage, Context, IconData, Image, ImageData, Label, Layout, OutputCommand,
@@ -159,6 +158,7 @@ pub fn run() -> Result<(), Error> {
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
     DmChatList,
+    Event(Id),
     Feed(FeedKind),
     HandlerKinds,
     Handlers(EventKind),
@@ -202,6 +202,7 @@ impl Page {
     pub fn to_readable(&self) -> (&'static str /* Category */, String /* Name */) {
         match self {
             Page::DmChatList => (SubMenu::Feeds.as_str(), "Private msgs".into()),
+            Page::Event(_) => ("Event", "Event".into()),
             Page::Feed(feedkind) => ("Feed", feedkind.to_string()),
             Page::HandlerKinds => ("Event Handlers", "Event Handlers".into()),
             Page::Handlers(kind) => ("Event Handler", format!("{:?}", kind)),
@@ -499,6 +500,7 @@ struct GossipUi {
     // General Data
     assets: Assets,
     about: About,
+    about_attestations_request: u64,
     icon: TextureHandle,
     placeholder_avatar: TextureHandle,
     unsaved_settings: UnsavedSettings,
@@ -787,6 +789,7 @@ impl GossipUi {
             // load Assets, but load again when DPI changes
             assets,
             about: About::new(),
+            about_attestations_request: 0,
             icon: icon_texture_handle,
             placeholder_avatar: placeholder_avatar_texture_handle,
             unsaved_settings: UnsavedSettings::load(),
@@ -933,6 +936,13 @@ impl GossipUi {
     }
 
     fn set_page_inner(&mut self, ctx: &Context, page: Page) {
+        // Leaving About Page
+        if self.page == Page::HelpAbout && page != Page::HelpAbout {
+            let _ = GLOBALS
+                .to_overlord
+                .send(ToOverlordMessage::StopTrackingBuildAttestations);
+        }
+
         // Setting the page often requires some associated actions:
         match &page {
             Page::Feed(feed_kind) => {
@@ -1007,7 +1017,18 @@ impl GossipUi {
             Page::Settings => {
                 self.close_all_menus_except_feeds(ctx);
             }
-            Page::HelpHelp | Page::HelpStats | Page::HelpAbout => {
+            Page::HelpAbout => {
+                self.open_menu(ctx, SubMenu::Help);
+                self.about_attestations_request = self.about_attestations_request.wrapping_add(1);
+                let _ = GLOBALS
+                    .to_overlord
+                    .send(ToOverlordMessage::FetchBuildAttestations {
+                        request: self.about_attestations_request,
+                        version: env!("CARGO_PKG_VERSION"),
+                        commit: env!("GIT_HASH"),
+                    });
+            }
+            Page::HelpHelp | Page::HelpStats => {
                 self.open_menu(ctx, SubMenu::Help);
             }
             Page::Notifications => {
@@ -1219,33 +1240,9 @@ impl GossipUi {
                 self.set_page(ctx, Page::Feed(FeedKind::Inbox(include_all)));
             }
 
-            // Add unread messages indicator for inbox
             let count = GLOBALS.unread_inbox.load(Ordering::Relaxed);
             if count > 0 {
-                let where_to_put_background = ui.painter().add(egui::Shape::Noop);
-                let pos = response.rect.right_center() + vec2(10.0, 1.0);
-                let text_color = if self.theme.dark_mode {
-                    self.theme.neutral_900()
-                } else {
-                    self.theme.neutral_100()
-                };
-                let bg_rect = ui
-                    .painter()
-                    .text(
-                        pos,
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}", count),
-                        FontId::proportional(8.0),
-                        text_color,
-                    )
-                    .expand2(vec2(5.0, 2.0))
-                    .translate(vec2(0.0, -1.0)); // FIXME: Hack to fix the line height
-                let bg_shape = egui::Shape::rect_filled(
-                    bg_rect,
-                    egui::CornerRadius::same(bg_rect.height() as u8),
-                    self.theme.accent_color(),
-                );
-                ui.painter().set(where_to_put_background, bg_shape);
+                widgets::paint_count_badge(ui, &self.theme, &response, count);
             }
 
             if self
@@ -1269,33 +1266,9 @@ impl GossipUi {
                 self.set_page(ctx, Page::DmChatList);
             }
 
-            // Add unread messages indicator
             let count = GLOBALS.unread_dms.load(Ordering::Relaxed);
             if count > 0 {
-                let where_to_put_background = ui.painter().add(egui::Shape::Noop);
-                let pos = response.rect.right_center() + vec2(10.0, 1.0);
-                let text_color = if self.theme.dark_mode {
-                    self.theme.neutral_900()
-                } else {
-                    self.theme.neutral_100()
-                };
-                let bg_rect = ui
-                    .painter()
-                    .text(
-                        pos,
-                        egui::Align2::LEFT_CENTER,
-                        format!("{}", count),
-                        FontId::proportional(8.0),
-                        text_color,
-                    )
-                    .expand2(vec2(5.0, 2.0))
-                    .translate(vec2(0.0, -1.0)); // FIXME: Hack to fix the line height
-                let bg_shape = egui::Shape::rect_filled(
-                    bg_rect,
-                    egui::CornerRadius::same(bg_rect.height() as u8),
-                    self.theme.accent_color(),
-                );
-                ui.painter().set(where_to_put_background, bg_shape);
+                widgets::paint_count_badge(ui, &self.theme, &response, count);
             }
         }
     }
@@ -1737,54 +1710,57 @@ impl GossipUi {
         match GLOBALS.media.get_image(&url, volatile, file_metadata) {
             MediaLoadingResult::Disabled => MediaLoadingResult::Disabled,
             MediaLoadingResult::Loading => {
-                if let Some(fm) = file_metadata {
-                    let (w, h) = match fm.dim {
-                        Some((w, h)) => (w, h),
-                        None => (400, 400),
-                    };
-                    if let Some(bh) = &fm.blurhash {
-                        if let Some(texture_handle) = self.blurs.get(&url) {
-                            return MediaLoadingResult::Ready(texture_handle.clone());
-                        } else {
-                            if let Ok(rgba_image) =
-                                blurhash::decode_image(bh, w as u32, h as u32, 1.0)
-                            {
-                                let current_size =
-                                    [rgba_image.width() as usize, rgba_image.height() as usize];
-                                let pixels = rgba_image.as_flat_samples();
-                                let color_image = ColorImage::from_rgba_unmultiplied(
-                                    current_size,
-                                    pixels.as_slice(),
-                                );
-                                let texture_handle = ctx.load_texture(
-                                    url.as_str().to_owned(),
-                                    color_image,
-                                    TextureOptions::default(),
-                                );
-                                self.blurs.insert(url, texture_handle.clone());
-                                return MediaLoadingResult::Ready(texture_handle);
-                            }
-                        }
+                let Some(metadata) = file_metadata else {
+                    return MediaLoadingResult::Loading;
+                };
+                if let Some(texture) = self.blurs.get(&url) {
+                    return MediaLoadingResult::Ready(texture.clone());
+                }
+                let max_texture_side = ctx.input(|input| input.max_texture_side);
+                if let Some(preview) = GLOBALS.media.blurhash_preview(metadata, max_texture_side) {
+                    if let Ok(texture) = Self::upload_media_texture(ctx, &url, &preview) {
+                        self.blurs.insert(url, texture.clone());
+                        return MediaLoadingResult::Ready(texture);
                     }
                 }
                 MediaLoadingResult::Loading
             }
-            MediaLoadingResult::Ready(rgba_image) => {
-                let current_size = [rgba_image.width() as usize, rgba_image.height() as usize];
-                let pixels = rgba_image.as_flat_samples();
-                let color_image =
-                    ColorImage::from_rgba_unmultiplied(current_size, pixels.as_slice());
-                let texture_handle = ctx.load_texture(
-                    url.as_str().to_owned(),
-                    color_image,
-                    TextureOptions::default(),
-                );
-
-                self.images.insert(url, texture_handle.clone());
-                MediaLoadingResult::Ready(texture_handle)
+            MediaLoadingResult::Ready(image) => {
+                match Self::upload_media_texture(ctx, &url, &image) {
+                    Ok(texture) => {
+                        self.images.insert(url, texture.clone());
+                        MediaLoadingResult::Ready(texture)
+                    }
+                    Err(error) => {
+                        GLOBALS
+                            .media
+                            .set_has_failed(&url.to_unchecked_url(), error.clone());
+                        MediaLoadingResult::Failed(error)
+                    }
+                }
             }
             MediaLoadingResult::Failed(s) => MediaLoadingResult::Failed(s),
         }
+    }
+
+    fn upload_media_texture(
+        ctx: &Context,
+        url: &Url,
+        image: &image::RgbaImage,
+    ) -> Result<TextureHandle, String> {
+        let size = [image.width() as usize, image.height() as usize];
+        let max_texture_side = ctx.input(|input| input.max_texture_side);
+        if size
+            .iter()
+            .any(|&side| side == 0 || side > max_texture_side)
+        {
+            return Err(format!(
+                "Cannot render a {}×{} image (texture limit: {max_texture_side} pixels per side)",
+                size[0], size[1]
+            ));
+        }
+        let color_image = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+        Ok(ctx.load_texture(url.as_str(), color_image, TextureOptions::default()))
     }
 
     #[cfg(feature = "video-ffmpeg")]
@@ -2512,6 +2488,7 @@ impl eframe::App for GossipUi {
                 self.begin_ui(ui);
                 match self.page {
                     Page::DmChatList => dm_chat_list::update(self, ctx, frame, ui),
+                    Page::Event(id) => event::update(self, ui, id),
                     Page::Feed(_) => feed::update(self, ctx, ui),
                     Page::HandlerKinds => handler::update_all_kinds(self, ctx, ui),
                     Page::Handlers(kind) => handler::update_kind(self, ctx, ui, kind),
@@ -2542,7 +2519,20 @@ impl eframe::App for GossipUi {
     }
 }
 
+fn executable_hash_for_login(
+    ctx: &Context,
+) -> Option<Result<&'static str, &'static std::io::Error>> {
+    let result = gossip_lib::executable_hash::result();
+    if result.is_none() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+    result
+}
+
 fn force_login(app: &mut GossipUi, ctx: &Context) {
+    let executable_hash = executable_hash_for_login(ctx);
+    let can_unlock = matches!(executable_hash, Some(Ok(_)));
+
     egui::CentralPanel::default()
         .frame({
             let frame = egui::Frame::central_panel(&app.theme.get_style());
@@ -2569,6 +2559,9 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                 .order(egui::Order::Middle)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, -100.0]);
             area.show(ui.ctx(), |ui| {
+                if executable_hash.is_none() {
+                    ui.disable();
+                }
                 // frame.corner_radius = egui::CornerRadius::same(10.0);
                 // frame.inner_margin = egui::Margin::symmetric(MARGIN_X, MARGIN_Y);
                 frame.show(ui, |ui| {
@@ -2591,15 +2584,17 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                             ui.add_space(16.0);
                         }
 
-                        let output = widgets::TextEdit::singleline(&app.theme,&mut app.password)
-                            .password(true)
-                            .with_paste()
-                            .desired_width( 400.0)
-                            .show(ui);
-                        if app.unlock_needs_focus {
-                            output.response.request_focus();
-                            app.unlock_needs_focus = false;
-                        }
+                        ui.add_enabled_ui(can_unlock, |ui| {
+                            let output = widgets::TextEdit::singleline(&app.theme, &mut app.password)
+                                .password(true)
+                                .with_paste()
+                                .desired_width(400.0)
+                                .show(ui);
+                            if can_unlock && app.unlock_needs_focus {
+                                output.response.request_focus();
+                                app.unlock_needs_focus = false;
+                            }
+                        });
 
                         ui.add_space(20.0);
                         app.unsaved_settings.offline = GLOBALS.db().read_setting_offline();
@@ -2608,15 +2603,11 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                         }
                         ui.add_space(20.0);
 
-                        let mut submitted =
-                            //response.lost_focus() &&
-                            ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let continue_clicked = ui.add_enabled_ui(can_unlock, |ui| {
+                            widgets::Button::primary(&app.theme, "     Continue     ").show(ui).clicked()
+                        }).inner;
 
-                        ui.scope(|ui| {
-                            submitted |= widgets::Button::primary(&app.theme, "     Continue     ").show(ui).clicked();
-                        });
-
-                        if submitted {
+                        if can_unlock && (continue_clicked || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                             let p = app.password.clone();
                             GLOBALS.runtime.block_on(async {
                                 let _ = gossip_lib::Overlord::unlock_key(p).await;
@@ -2678,33 +2669,67 @@ fn force_login(app: &mut GossipUi, ctx: &Context) {
                 .constrain(true)
                 .order(egui::Order::Middle)
                 .anchor(egui::Align2::CENTER_BOTTOM, [0.0, 0.0]);
+            let footer_width = ui.available_width();
             area.show(ctx, |ui| {
-                frame.inner_margin = egui::Margin::symmetric(10, 40);
-                frame.show(ui, |ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_justify(true), |ui| {
-                        ui.horizontal( |ui| {
-                            // Change link color:
-                            ui.style_mut().visuals.hyperlink_color = app.theme.navigation_text_color();
-
-                            ui.label(
-                                RichText::new("Do you need help? Open an").weak()
-                            );
-                            crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-                                "issue on Github",
-                                "https://github.com/mikedilger/gossip/issues"
-                            );
-                            ui.label(
-                                RichText::new("or join our").weak()
-                            );
-                            crate::ui::widgets::break_anywhere_hyperlink_to(ui, app,
-                                "chat",
-                                "https://chachi.chat/groups.0xchat.com/R2yYwhsTcKO2b65i"
-                            );
-                        });
-                    });
-                });
+                ui.set_width(footer_width);
+                frame.inner_margin = egui::Margin::symmetric(10, 20);
+                frame.show(ui, |ui| show_login_build(app, ui, executable_hash));
             });
         });
+}
+
+fn show_login_build(app: &GossipUi, ui: &mut Ui, hash: Option<Result<&str, &std::io::Error>>) {
+    ui.vertical_centered(|ui| {
+        let version = format!(
+            "{}{} {}",
+            app.about.name,
+            std::env::consts::EXE_SUFFIX,
+            app.about.version
+        );
+        let version_label = ui.label(RichText::new(version).weak());
+        if let Some(count) = GLOBALS
+            .build_attestations
+            .login_count()
+            .filter(|count| *count > 0)
+        {
+            widgets::paint_count_badge_colored(
+                ui,
+                &app.theme,
+                &version_label,
+                count,
+                Some(app.theme.lime_500()),
+            );
+        }
+
+        match hash {
+            None => {
+                ui.weak("Computing executable hash…")
+                    .on_hover_text("SHA-512");
+            }
+            Some(Ok(hash)) => {
+                ui.scope(|ui| {
+                    ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                        ui.visuals().weak_text_color();
+                    widgets::truncated_middle_label(
+                        ui,
+                        hash,
+                        ui.available_width(),
+                        format!("SHA-512: {hash}"),
+                    )
+                    .context_menu(|ui| {
+                        if ui.button("Copy hash").clicked() {
+                            ui.ctx().copy_text(hash.to_owned());
+                            ui.close_menu();
+                        }
+                    });
+                });
+            }
+            Some(Err(error)) => {
+                ui.weak("Could not compute executable hash. Unlock is disabled.")
+                    .on_hover_text(format!("SHA-512: {error}"));
+            }
+        }
+    });
 }
 
 fn cancel_login() {

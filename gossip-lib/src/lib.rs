@@ -70,6 +70,8 @@ pub use blossom::Blossom;
 pub mod bookmarks;
 pub use bookmarks::BookmarkList;
 
+pub mod build_attestation;
+
 mod client_identity;
 pub use client_identity::ClientIdentity;
 
@@ -85,6 +87,8 @@ pub use dm_channel::{DmChannel, DmChannelData};
 mod error;
 pub use error::{Error, ErrorKind};
 
+pub mod executable_hash;
+
 mod feed;
 pub use feed::{
     enabled_event_kinds, feed_augment_event_kinds, feed_displayable_event_kinds,
@@ -98,6 +102,8 @@ mod filter_set;
 
 mod globals;
 pub use globals::{Globals, GLOBALS};
+
+mod local_search_query;
 
 pub mod manager;
 
@@ -135,6 +141,7 @@ mod person_relay;
 pub use person_relay::PersonRelay;
 
 mod post;
+pub mod proof_of_work;
 
 /// Processing incoming events
 pub mod process;

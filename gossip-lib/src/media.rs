@@ -155,6 +155,31 @@ impl Media {
         }
     }
 
+    /// Decode a low-resolution placeholder without allocating at the dimensions
+    /// advertised by the event. Preserve the aspect ratio within the texture limit.
+    pub fn blurhash_preview(
+        &self,
+        metadata: &FileMetadata,
+        max_texture_side: usize,
+    ) -> Option<RgbaImage> {
+        const PREVIEW_SIDE: usize = 400;
+        let hash = metadata.blurhash.as_deref()?;
+        let (width, height) = metadata.dim.unwrap_or((PREVIEW_SIDE, PREVIEW_SIDE));
+        let longest_side = width.max(height);
+        let preview_side = longest_side.min(PREVIEW_SIDE).min(max_texture_side);
+        if width == 0 || height == 0 || preview_side == 0 {
+            return None;
+        }
+
+        let scale = preview_side as f64 / longest_side as f64;
+        let scaled = |side: usize| {
+            (side as f64 * scale)
+                .round()
+                .clamp(1.0, preview_side as f64) as u32
+        };
+        blurhash::decode_image(hash, scaled(width), scaled(height), 1.0).ok()
+    }
+
     /// Get data by Url
     ///
     /// This returns immediately, usually with None if never called on that Url before.
@@ -400,5 +425,29 @@ pub fn media_url_mimetype(s: &str) -> Option<&'static str> {
         Some("video/3gpp")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blurhash_preview_respects_preview_and_texture_limits() {
+        let media = Media::new();
+        let mut metadata = FileMetadata::new(UncheckedUrl("https://example.invalid/image".into()));
+        metadata.blurhash = Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into());
+        metadata.dim = Some((4096, 8193));
+
+        let preview = media.blurhash_preview(&metadata, 8192).unwrap();
+        assert_eq!(preview.dimensions(), (200, 400));
+        let preview = media.blurhash_preview(&metadata, 100).unwrap();
+        assert_eq!(preview.dimensions(), (50, 100));
+
+        metadata.dim = Some((1, usize::MAX));
+        let preview = media.blurhash_preview(&metadata, 8192).unwrap();
+        assert_eq!(preview.dimensions(), (1, 400));
+        metadata.dim = Some((0, 400));
+        assert!(media.blurhash_preview(&metadata, 8192).is_none());
     }
 }

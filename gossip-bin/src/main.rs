@@ -23,6 +23,8 @@ pub const AVATAR_SIZE_REPOST: u32 = 27; // points, not pixels
 pub const AVATAR_SIZE_REPOST_F32: f32 = 27.0; // points, not pixels
 
 fn main() -> Result<(), Error> {
+    gossip_lib::executable_hash::start();
+
     // Read command line parameters
     let mut rapid: bool = false;
     let mut debug_async: bool = false;
@@ -74,10 +76,7 @@ fn main() -> Result<(), Error> {
             .init();
     }
 
-    let about = about::About::new();
-    tracing::info!("Gossip {}", about.version);
-
-    // restart args
+    // Get the command and its arguments, skipping startup flags.
     let mut args = env::args();
     let _ = args.next(); // program name
     if rapid {
@@ -87,17 +86,36 @@ fn main() -> Result<(), Error> {
         let _ = args.next(); // --debug-async param
     }
 
+    let command = args.next();
+    if command.as_deref() == Some(commands::DRAFT_COMMAND_NAME) {
+        return commands::draft_build_attestation(args);
+    }
+
+    let about = about::About::new();
+    tracing::info!("Gossip {}", about.version);
+
     // Setup async, and allow non-async code the context to spawn tasks
     let _main_rt = GLOBALS.runtime.enter(); // <-- this allows it.
 
     // Initialize the lib
     GLOBALS
         .runtime
-        .block_on(async { gossip_lib::init(rapid, args.len() > 0).await })?;
+        .block_on(async { gossip_lib::init(rapid, command.is_some()).await })?;
 
     // If we were handed a command, execute the command and (usually) return
-    if args.len() > 0 && GLOBALS.runtime.block_on(commands::handle_command(args))? {
-        return Ok(());
+    if let Some(command) = command {
+        if GLOBALS
+            .runtime
+            .block_on(commands::handle_command(command, args))?
+        {
+            return Ok(());
+        }
+    }
+
+    if GLOBALS.wait_for_login.load(Ordering::Relaxed) {
+        GLOBALS
+            .build_attestations
+            .prepare_login(env!("CARGO_PKG_VERSION"), env!("GIT_HASH"));
     }
 
     // We run our main async code on a separate thread, not just a

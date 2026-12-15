@@ -1,8 +1,16 @@
-0.15.0-bu5hm4nn
+0.14.1-bu5hm4nn
 ================
 
 This is a release of the bu5hm4nn fork, not an upstream Gossip release.
-It includes the two fork performance fixes and upstream changes since 0.14.0.
+It includes fork fixes and upstream changes since 0.14.0.
+
+Release verification and stability
+
+* Build reproducible release candidates and show the source commit and
+  executable hash in About.
+* Let independent builders publish Nostr attestations and show matching
+  claims from accounts you follow.
+* Prevent feed crashes caused by oversized media texture uploads.
 
 Fork performance fixes
 
